@@ -60,6 +60,13 @@ if(MSVC)
     target_compile_options(highly_experimental
         PRIVATE
             /W3
+            /O2
+    )
+else()
+    target_compile_options(highly_experimental
+        PRIVATE
+            -O3
+            -Wall
     )
 endif()
 
