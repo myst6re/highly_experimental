@@ -289,6 +289,7 @@ struct SPUCORE_ENVELOPE {
   sint32 delta;
   int    state;
   sint32 cachemax;
+  int    decay_step_held;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -335,8 +336,8 @@ struct SPUCORE_CHAN {
 struct SPUCORE_REVERB_RESAMPLER {
   sint32  in_queue_l[64];
   sint32  in_queue_r[64];
-  sint32 out_queue_l[16];
-  sint32 out_queue_r[16];
+  sint32 out_queue_l[64];
+  sint32 out_queue_r[64];
   int queue_index;
 };
 
@@ -530,10 +531,10 @@ static void EMU_CALL spucore_predict_##prednum(uint16 *src, sint32 *dest, uint32
     if(b > 32767) { b = 32767; } if(b < (-32768)) { b = (-32768); }                       \
     *dest++ = b;                                                                          \
     c += ( ( ((coef1)* b ) + ((coef2)* a ) )+32)>>6;                                      \
-    if(b > 32767) { b = 32767; } if(b < (-32768)) { b = (-32768); }                       \
+    if(c > 32767) { c = 32767; } if(c < (-32768)) { c = (-32768); }                       \
     *dest++ = c;                                                                          \
     d += ( ( ((coef1)* c ) + ((coef2)* b ) )+32)>>6;                                      \
-    if(b > 32767) { b = 32767; } if(b < (-32768)) { b = (-32768); }                       \
+    if(d > 32767) { d = 32767; } if(d < (-32768)) { d = (-32768); }                       \
     *dest++ = d;                                                                          \
     p_a = c; p_b = d;                                                                     \
   }                                                                                       \
@@ -549,7 +550,7 @@ typedef void (EMU_CALL * spucore_predict_callback_t)(uint16*, sint32*, uint32);
 
 static spucore_predict_callback_t spucore_predict[8] = {
   spucore_predict_0, spucore_predict_1, spucore_predict_2, spucore_predict_3,
-  spucore_predict_4, spucore_predict_1, spucore_predict_2, spucore_predict_3
+  spucore_predict_4, spucore_predict_0, spucore_predict_0, spucore_predict_0
 };
 
 static void EMU_CALL decode_sample_block(
@@ -630,18 +631,32 @@ static uint32 EMU_CALL resampler(
   uint32 ph; //, phl;
   ph = sample->phase;
   if(!dest) {
-    ph += phase_inc * n;
     s = 0;
-    while(ph >= 0x1C000) {
+    while(s < n) {
+      uint32 k;
+      if(ph >= 0x1C000) {
+        k = 0;
+      } else if(!phase_inc) {
+        k = n - s;
+      } else {
+        k = (0x1C000 - ph + phase_inc - 1) / phase_inc;
+      }
+      if(k >= n - s) {
+        ph += phase_inc * (n - s);
+        s = n;
+        break;
+      }
+      ph += phase_inc * k;
+      s += k;
       if(sample->state == SAMPLE_STATE_OFF) break;
       if(irq_state && irq_state->offset - sample->block_addr < 16 && irq_triggered_cycle == 0xFFFFFFFF) {
-        irq_triggered_cycle = s;
+        irq_triggered_cycle = s * phase_inc;
       }
       decode_sample_block(ram, memmax, sample, 1);
-      s += phase_inc * 28;
       ph -= 0x1C000;
+      ph += phase_inc;
+      s++;
     }
-    s = n;
   } else {
     uint32 t = 0;
     for(s = 0; s < n; s++) {
@@ -659,13 +674,12 @@ static uint32 EMU_CALL resampler(
       source_signal = sample->array + (ph >> 12);
       mygauss = (sint16*) (((uint8*)gauss_shuffled_reverse_table) + ((ph & 0xFF0) >> 1));
 
-      { sum =
-          (source_signal[0] * mygauss[0]) +
-          (source_signal[1] * mygauss[1]) +
-          (source_signal[2] * mygauss[2]) +
-          (source_signal[3] * mygauss[3]);
-      }
-      sum >>= 15;
+      sum =
+        ((source_signal[0] * mygauss[0]) >> 14) +
+        ((source_signal[1] * mygauss[1]) >> 14) +
+        ((source_signal[2] * mygauss[2]) >> 14) +
+        ((source_signal[3] * mygauss[3]) >> 14);
+      sum >>= 1;
 
       *dest++ = sum;
       ph += phase_inc;
@@ -702,11 +716,7 @@ static uint32 EMU_CALL resampler_modulated(
   ph = sample->phase;
   if(!dest) {
     for(s = 0; s < n; s++) {
-      pimod = ((*fmbuf++ + 32768) * phase_inc) / 32768;
-      if(pimod > 0x3FFF) pimod = 0x3FFF;
-      else if(pimod < 1) pimod = 1;
-      ph += pimod;
-      while(ph >= 0x1C000) {
+      if(ph >= 0x1C000) {
         if(sample->state == SAMPLE_STATE_OFF) break;
         if(irq_state && irq_state->offset - sample->block_addr < 16 && irq_triggered_cycle == 0xFFFFFFFF) {
           irq_triggered_cycle = t;
@@ -714,6 +724,10 @@ static uint32 EMU_CALL resampler_modulated(
         decode_sample_block(ram, memmax, sample, 1);
         ph -= 0x1C000;
       }
+      pimod = ((*fmbuf++ + 32768) * phase_inc) / 32768;
+      if(pimod > 0x3FFF) pimod = 0x3FFF;
+      else if(pimod < 1) pimod = 1;
+      ph += pimod;
       t += pimod;
     }
   } else {
@@ -732,13 +746,12 @@ static uint32 EMU_CALL resampler_modulated(
       source_signal = sample->array + (ph >> 12);
       mygauss = (sint16*) (((uint8*)gauss_shuffled_reverse_table) + ((ph & 0xFF0) >> 1));
 
-      { sum =
-          (source_signal[0] * mygauss[0]) +
-          (source_signal[1] * mygauss[1]) +
-          (source_signal[2] * mygauss[2]) +
-          (source_signal[3] * mygauss[3]);
-      }
-      sum >>= 15;
+      sum =
+        ((source_signal[0] * mygauss[0]) >> 14) +
+        ((source_signal[1] * mygauss[1]) >> 14) +
+        ((source_signal[2] * mygauss[2]) >> 14) +
+        ((source_signal[3] * mygauss[3]) >> 14);
+      sum >>= 1;
 
       *dest++ = sum;
       pimod = ((*fmbuf++ + 32768) * phase_inc) / 32768;
@@ -819,6 +832,19 @@ attack:
 
 decay:
   if((((env->level)>>27)&0xF) <= ((sint32)(MY_SL))) {
+    if(env->level == 0x7FFFFFFF) {
+      sint32 dr = MY_DR;
+      sint32 wait = (dr > 11) ? (1 << (dr - 11)) : 1;
+      sint32 step = (-8 * (1 << ((dr < 11) ? (11 - dr) : 0)) * 0x7FFF) >> 15;
+      if(wait > 1 && !env->decay_step_held) {
+        env->decay_step_held = 1;
+        env->delta = 0;
+        return wait - 1;
+      }
+      env->decay_step_held = 0;
+      env->delta = ((0x7FFF + step) * 0x10000) - 0x7FFFFFFF;
+      return 1;
+    }
     env->state = ENVELOPE_STATE_SUSTAIN;
     goto sustain;
   }
@@ -934,6 +960,7 @@ static void EMU_CALL envelope_prime(struct SPUCORE_ENVELOPE *env) {
   env->level = 1;
   env->state = ENVELOPE_STATE_ATTACK;
   env->delta = 1;
+  env->decay_step_held = 0;
 
   env->cachemax = 0;
 }
@@ -969,19 +996,10 @@ static void EMU_CALL voice_on(struct SPUCORE_CHAN *c) {
   ** Defer if already on
   */
   c->samples_until_keyoff_responds = KEYON_KEYOFF_BLOCK_SAMPLES;
-  if(c->env.state != ENVELOPE_STATE_OFF) {
-    //EMUTRACE0("alreadyon:");
-    if(!(c->samples_until_pending_keyon)) {
-      //EMUTRACE0("defer");
-      c->samples_until_pending_keyon = KEYON_DEFER_SAMPLES;
-    } else {
-      //EMUTRACE0("was already deferred");
-    }
-  } else {
-//    EMUTRACE0("prime");
-    sample_prime(&(c->sample));
-    envelope_prime(&(c->env));
-  }
+  /* restart right away, like the hardware */
+  c->samples_until_pending_keyon = 0;
+  sample_prime(&(c->sample));
+  envelope_prime(&(c->env));
 //  EMUTRACE0("\n");
 }
 
@@ -1100,7 +1118,7 @@ static int EMU_CALL render_channel_raw(
   if((c->env.state) == ENVELOPE_STATE_OFF) return 0;
   /* Do resampling */
   if (fmbuf) r = resampler_modulated(ram, memmax, &(c->sample), buf, r, c->voice_pitch, fmbuf, irq_state);
-  else r = resampler(ram, memmax, &(c->sample), buf, r, c->voice_pitch, irq_state);
+  else r = resampler(ram, memmax, &(c->sample), buf, r, c->voice_pitch > 0x3FFF ? 0x3FFF : c->voice_pitch, irq_state);
   if(nbuf) {
     r = samples;
     if(buf) memcpy(buf, nbuf, 4 * r);
@@ -1203,6 +1221,7 @@ static int EMU_CALL render_channel_mono(
     if(irq_state) {
       s = &spare_state;
       spare_state.offset = irq_state->offset;
+      spare_state.triggered_cycle = 0xFFFFFFFF;
     }
     r2 = render_channel_raw(ram, memmax, c, buf, fmbuf, nbuf, samples, s);
 	if(irq_state && irq_state->triggered_cycle == 0xFFFFFFFF && spare_state.triggered_cycle != 0xFFFFFFFF) irq_state->triggered_cycle = spare_state.triggered_cycle + r * 768;
@@ -1260,229 +1279,131 @@ static void EMU_CALL render_noise(
 
 ////////////////////////////////////////////////////////////////////////////////
 /*
-** 22KHz reverb steady state step
+** Reverb, accurate version
+**
+** Formula from psx-spx ("SPU Reverb Formula"). Register name mapping
+** (Neill Corlett names used in this file -> psx-spx names):
+**   FB_SRC_A/FB_SRC_B   -> dAPF1/dAPF2      FB_ALPHA/FB_X  -> vAPF1/vAPF2
+**   IIR_ALPHA           -> vIIR             IIR_COEF       -> vWALL
+**   ACC_COEF_A..D       -> vCOMB1..4        IN_COEF_L/R    -> vLIN/vRIN
+**   IIR_DEST_A0/A1      -> mLSAME/mRSAME    IIR_DEST_B0/B1 -> mLDIFF/mRDIFF
+**   IIR_SRC_A0/A1       -> dLSAME/dRSAME    IIR_SRC_B0/B1  -> dRDIFF/dLDIFF
+**   ACC_SRC_A0..D1      -> mLCOMB1..mRCOMB4
+**   MIX_DEST_A0/A1      -> mLAPF1/mRAPF1    MIX_DEST_B0/B1 -> mLAPF2/mRAPF2
+**
+**   [mLSAME] = (Lin + [dLSAME]*vWALL - [mLSAME-2])*vIIR + [mLSAME-2]
+**   [mLDIFF] = (Lin + [dRDIFF]*vWALL - [mLDIFF-2])*vIIR + [mLDIFF-2]
+**   Lout = vCOMB1*[mLCOMB1] + ... + vCOMB4*[mLCOMB4]
+**   Lout -= vAPF1*[mLAPF1-dAPF1]; [mLAPF1] = Lout; Lout = Lout*vAPF1 + [mLAPF1-dAPF1]
+**   Lout -= vAPF2*[mLAPF2-dAPF2]; [mLAPF2] = Lout; Lout = Lout*vAPF2 + [mLAPF2-dAPF2]
+**   (same for the right side; vLOUT/vROUT = EVOL is applied by the mixer)
+**
+** Behaviour choices where psx-spx is silent follow Mednafen:
+** - sums of two products are computed as ((a*b >> 14) + (c*d >> 14)) >> 1
+** - saturation only on the IIR input, on the values written to memory and
+**   on the final output (the comb sum and the APF1 output are not clamped)
+** - negating a -32768 coefficient gives 32767
+** - vIIR = -32768 inverts the "+[m-2]" contribution (psx-spx "Bug" note)
+** - left side fully computed (including writes) before the right side
+**
+** When the reverb master enable bit is clear, all the reads and the output
+** still happen but nothing is written (psx-spx "Reverb Disable").
+**
+** Checked against a PSone (SCPH-102, spubench 2.3): fed with the voice
+** output the console captured, this engine reproduces the console's reverb
+** work area on 4095 of 4096 halfwords. This needs, besides the rounding
+** above, the downsampling FIR rounded product by product (see
+** reverb_process) and the reverb fed at the console's scale (voice *
+** volume >> 15, volume register 0x3FFF = 0x7FFE), twice HE's dry mix scale
+** (see render). The last halfword differs because the console computes the
+** left side, then the right side on the next sample: here the reverb was
+** switched off between the two. Not emulated.
 */
-static void EMU_CALL reverb_steadystate22(struct SPUCORE_STATE *state, uint16 *ram, sint32 input_l, sint32 input_r) {
-  /*
-  ** Current reverb offset
-  */
-  sint32 current     = state->reverb.current_address;
-  /*
-  ** Reverb registers
-  */
-  sint32 fb_src_a    = MAKE_REVERB_OFFSET(FB_SRC_A);
-  sint32 fb_src_b    = MAKE_REVERB_OFFSET(FB_SRC_B);
-  sint32 iir_alpha   = MAKE_SINT32_COEF(IIR_ALPHA);
-  sint32 acc_coef_a  = MAKE_SINT32_COEF(ACC_COEF_A);
-  sint32 acc_coef_b  = MAKE_SINT32_COEF(ACC_COEF_B);
-  sint32 acc_coef_c  = MAKE_SINT32_COEF(ACC_COEF_C);
-  sint32 acc_coef_d  = MAKE_SINT32_COEF(ACC_COEF_D);
-  sint32 iir_coef    = MAKE_SINT32_COEF(IIR_COEF);
-  sint32 fb_alpha    = MAKE_SINT32_COEF(FB_ALPHA);
-  sint32 fb_x        = MAKE_SINT32_COEF(FB_X);
-  sint32 iir_dest_a0 = MAKE_REVERB_OFFSET(IIR_DEST_A0);
-  sint32 iir_dest_a1 = MAKE_REVERB_OFFSET(IIR_DEST_A1);
-  sint32 acc_src_a0  = MAKE_REVERB_OFFSET(ACC_SRC_A0);
-  sint32 acc_src_a1  = MAKE_REVERB_OFFSET(ACC_SRC_A1);
-  sint32 acc_src_b0  = MAKE_REVERB_OFFSET(ACC_SRC_B0);
-  sint32 acc_src_b1  = MAKE_REVERB_OFFSET(ACC_SRC_B1);
-  sint32 iir_src_a0  = MAKE_REVERB_OFFSET(IIR_SRC_A0);
-  sint32 iir_src_a1  = MAKE_REVERB_OFFSET(IIR_SRC_A1);
-  sint32 iir_dest_b0 = MAKE_REVERB_OFFSET(IIR_DEST_B0);
-  sint32 iir_dest_b1 = MAKE_REVERB_OFFSET(IIR_DEST_B1);
-  sint32 acc_src_c0  = MAKE_REVERB_OFFSET(ACC_SRC_C0);
-  sint32 acc_src_c1  = MAKE_REVERB_OFFSET(ACC_SRC_C1);
-  sint32 acc_src_d0  = MAKE_REVERB_OFFSET(ACC_SRC_D0);
-  sint32 acc_src_d1  = MAKE_REVERB_OFFSET(ACC_SRC_D1);
-  sint32 iir_src_b1  = MAKE_REVERB_OFFSET(IIR_SRC_B1);
-  sint32 iir_src_b0  = MAKE_REVERB_OFFSET(IIR_SRC_B0);
-  sint32 mix_dest_a0 = MAKE_REVERB_OFFSET(MIX_DEST_A0);
-  sint32 mix_dest_a1 = MAKE_REVERB_OFFSET(MIX_DEST_A1);
-  sint32 mix_dest_b0 = MAKE_REVERB_OFFSET(MIX_DEST_B0);
-  sint32 mix_dest_b1 = MAKE_REVERB_OFFSET(MIX_DEST_B1);
-  sint32 in_coef_l   = MAKE_SINT32_COEF(IN_COEF_L);
-  sint32 in_coef_r   = MAKE_SINT32_COEF(IN_COEF_R);
-  /*
-  ** Alternate buffer positions
-  */
-  sint32 fb_src_a0;
-  sint32 fb_src_a1;
-  sint32 fb_src_b0;
-  sint32 fb_src_b1;
-  sint32 iir_dest_a0_plus;
-  sint32 iir_dest_a1_plus;
-  sint32 iir_dest_b0_plus;
-  sint32 iir_dest_b1_plus;
-  /*
-  ** Intermediate results
-  */
-  sint32 acc0;
-  sint32 acc1;
-  sint32 iir_input_a0;
-  sint32 iir_input_a1;
-  sint32 iir_input_b0;
-  sint32 iir_input_b1;
-  sint32 iir_a0;
-  sint32 iir_a1;
-  sint32 iir_b0;
-  sint32 iir_b1;
-  sint32 fb_a0;
-  sint32 fb_a1;
-  sint32 fb_b0;
-  sint32 fb_b1;
-  sint32 mix_a0;
-  sint32 mix_a1;
-  sint32 mix_b0;
-  sint32 mix_b1;
 
-  /*
-  ** Offsets
-  */
-  mix_dest_a0 += current; NORMALIZE_REVERB_OFFSET(mix_dest_a0);
-  mix_dest_a1 += current; NORMALIZE_REVERB_OFFSET(mix_dest_a1);
-  mix_dest_b0 += current; NORMALIZE_REVERB_OFFSET(mix_dest_b0);
-  mix_dest_b1 += current; NORMALIZE_REVERB_OFFSET(mix_dest_b1);
-  fb_src_a0 = mix_dest_a0 - fb_src_a; NORMALIZE_REVERB_OFFSET(fb_src_a0);
-  fb_src_a1 = mix_dest_a1 - fb_src_a; NORMALIZE_REVERB_OFFSET(fb_src_a1);
-  fb_src_b0 = mix_dest_b0 - fb_src_b; NORMALIZE_REVERB_OFFSET(fb_src_b0);
-  fb_src_b1 = mix_dest_b1 - fb_src_b; NORMALIZE_REVERB_OFFSET(fb_src_b1);
-  acc_src_a0 += current; NORMALIZE_REVERB_OFFSET(acc_src_a0);
-  acc_src_a1 += current; NORMALIZE_REVERB_OFFSET(acc_src_a1);
-  acc_src_b0 += current; NORMALIZE_REVERB_OFFSET(acc_src_b0);
-  acc_src_b1 += current; NORMALIZE_REVERB_OFFSET(acc_src_b1);
-  acc_src_c0 += current; NORMALIZE_REVERB_OFFSET(acc_src_c0);
-  acc_src_c1 += current; NORMALIZE_REVERB_OFFSET(acc_src_c1);
-  acc_src_d0 += current; NORMALIZE_REVERB_OFFSET(acc_src_d0);
-  acc_src_d1 += current; NORMALIZE_REVERB_OFFSET(acc_src_d1);
-  iir_src_a0 += current; NORMALIZE_REVERB_OFFSET(iir_src_a0);
-  iir_src_a1 += current; NORMALIZE_REVERB_OFFSET(iir_src_a1);
-  iir_src_b0 += current; NORMALIZE_REVERB_OFFSET(iir_src_b0);
-  iir_src_b1 += current; NORMALIZE_REVERB_OFFSET(iir_src_b1);
-  iir_dest_a0 += current; NORMALIZE_REVERB_OFFSET(iir_dest_a0);
-  iir_dest_a1 += current; NORMALIZE_REVERB_OFFSET(iir_dest_a1);
-  iir_dest_b0 += current; NORMALIZE_REVERB_OFFSET(iir_dest_b0);
-  iir_dest_b1 += current; NORMALIZE_REVERB_OFFSET(iir_dest_b1);
-  iir_dest_a0_plus = iir_dest_a0 + 2; NORMALIZE_REVERB_OFFSET(iir_dest_a0_plus);
-  iir_dest_a1_plus = iir_dest_a1 + 2; NORMALIZE_REVERB_OFFSET(iir_dest_a1_plus);
-  iir_dest_b0_plus = iir_dest_b0 + 2; NORMALIZE_REVERB_OFFSET(iir_dest_b0_plus);
-  iir_dest_b1_plus = iir_dest_b1 + 2; NORMALIZE_REVERB_OFFSET(iir_dest_b1_plus);
+#define RVB_SAT16(x) (((x) > 32767) ? 32767 : (((x) < -32768) ? -32768 : (x)))
 
-  /*
-  ** IIR
-  */
-  CLIP_PCM_2(input_l,input_r);
-  input_l *= in_coef_l;
-  input_r *= in_coef_r;
-#define OPPOSITE_IIR_ALPHA (32768-iir_alpha)
-  iir_input_a0 = ((RAM_SINT32_SAMPLE(iir_src_a0) * iir_coef) + input_l) >> 15;
-  iir_input_a1 = ((RAM_SINT32_SAMPLE(iir_src_a1) * iir_coef) + input_r) >> 15;
-  iir_input_b0 = ((RAM_SINT32_SAMPLE(iir_src_b0) * iir_coef) + input_l) >> 15;
-  iir_input_b1 = ((RAM_SINT32_SAMPLE(iir_src_b1) * iir_coef) + input_r) >> 15;
-  CLIP_PCM_4(iir_input_a0,iir_input_a1,iir_input_b0,iir_input_b1);
-  iir_a0 = ((iir_input_a0 * iir_alpha) + (RAM_SINT32_SAMPLE(iir_dest_a0) * (OPPOSITE_IIR_ALPHA))) >> 15;
-  iir_a1 = ((iir_input_a1 * iir_alpha) + (RAM_SINT32_SAMPLE(iir_dest_a1) * (OPPOSITE_IIR_ALPHA))) >> 15;
-  iir_b0 = ((iir_input_b0 * iir_alpha) + (RAM_SINT32_SAMPLE(iir_dest_b0) * (OPPOSITE_IIR_ALPHA))) >> 15;
-  iir_b1 = ((iir_input_b1 * iir_alpha) + (RAM_SINT32_SAMPLE(iir_dest_b1) * (OPPOSITE_IIR_ALPHA))) >> 15;
-  CLIP_PCM_4(iir_a0,iir_a1,iir_b0,iir_b1);
-
-  RAM_PCM_SAMPLE(iir_dest_a0_plus) = iir_a0;
-  RAM_PCM_SAMPLE(iir_dest_a1_plus) = iir_a1;
-  RAM_PCM_SAMPLE(iir_dest_b0_plus) = iir_b0;
-  RAM_PCM_SAMPLE(iir_dest_b1_plus) = iir_b1;
-
-  /*
-  ** Accumulators
-  */
-  acc0 =
-    ((RAM_SINT32_SAMPLE(acc_src_a0) * acc_coef_a) >> 15) +
-    ((RAM_SINT32_SAMPLE(acc_src_b0) * acc_coef_b) >> 15) +
-    ((RAM_SINT32_SAMPLE(acc_src_c0) * acc_coef_c) >> 15) +
-    ((RAM_SINT32_SAMPLE(acc_src_d0) * acc_coef_d) >> 15);
-  acc1 =
-    ((RAM_SINT32_SAMPLE(acc_src_a1) * acc_coef_a) >> 15) +
-    ((RAM_SINT32_SAMPLE(acc_src_b1) * acc_coef_b) >> 15) +
-    ((RAM_SINT32_SAMPLE(acc_src_c1) * acc_coef_c) >> 15) +
-    ((RAM_SINT32_SAMPLE(acc_src_d1) * acc_coef_d) >> 15);
-  CLIP_PCM_2(acc0,acc1);
-
-  /*
-  ** Feedback
-  */
-  fb_a0 = RAM_SINT32_SAMPLE(fb_src_a0);
-  fb_a1 = RAM_SINT32_SAMPLE(fb_src_a1);
-  fb_b0 = RAM_SINT32_SAMPLE(fb_src_b0);
-  fb_b1 = RAM_SINT32_SAMPLE(fb_src_b1);
-
-  mix_a0 = acc0 - ((fb_a0*fb_alpha)>>15);
-  mix_a1 = acc1 - ((fb_a1*fb_alpha)>>15);
-  mix_b0 = fb_alpha*acc0;
-  mix_b1 = fb_alpha*acc1;
-  fb_alpha = ((sint32)((sint16)(((sint16)fb_alpha)^0x8000)));
-  mix_b0 -= fb_a0*fb_alpha;
-  mix_b1 -= fb_a1*fb_alpha;
-  mix_b0 -= fb_b0*fb_x;
-  mix_b1 -= fb_b1*fb_x;
-  mix_b0>>=15;
-  mix_b1>>=15;
-
-  CLIP_PCM_4(mix_a0,mix_a1,mix_b0,mix_b1);
-  RAM_PCM_SAMPLE(mix_dest_a0) = mix_a0;
-  RAM_PCM_SAMPLE(mix_dest_a1) = mix_a1;
-  RAM_PCM_SAMPLE(mix_dest_b0) = mix_b0;
-  RAM_PCM_SAMPLE(mix_dest_b1) = mix_b1;
-
+static EMU_INLINE sint32 EMU_CALL rvb_neg(sint32 v) {
+  return (v == -32768) ? 32767 : -v;
 }
 
-////////////////////////////////////////////////////////////////////////////////
-/*
-** 22KHz reverb engine
-*/
+static EMU_INLINE sint32 EMU_CALL rvb_iir_prev_term(sint32 v_iir, sint32 prev) {
+  if(v_iir == -32768) return (prev == -32768) ? 0 : prev * -65536;
+  return prev * (32768 - v_iir);
+}
+
+static EMU_INLINE sint32 EMU_CALL rvb_addr(struct SPUCORE_STATE *state, sint32 offset) {
+  sint32 a = state->reverb.current_address + offset;
+  NORMALIZE_REVERB_OFFSET(a);
+  return a;
+}
+
+#define RVB_RD(off)    RAM_SINT32_SAMPLE(rvb_addr(state, (sint32)(off)))
+#define RVB_WR(off, v) { if(write_enable) { RAM_PCM_SAMPLE(rvb_addr(state, (sint32)(off))) = (sint16)(v); } }
+
+static sint32 EMU_CALL reverb_side22_accurate(
+  struct SPUCORE_STATE *state,
+  uint16 *ram,
+  int right,
+  sint32 input,
+  int write_enable
+) {
+  struct SPUCORE_REVERB *rv = &(state->reverb);
+  /* addresses (byte offsets relative to the current buffer address) */
+  sint32 d_same = right ? rv->IIR_SRC_A1  : rv->IIR_SRC_A0;
+  sint32 m_same = right ? rv->IIR_DEST_A1 : rv->IIR_DEST_A0;
+  sint32 d_diff = right ? rv->IIR_SRC_B1  : rv->IIR_SRC_B0;  /* opposite side */
+  sint32 m_diff = right ? rv->IIR_DEST_B1 : rv->IIR_DEST_B0;
+  sint32 comb1  = right ? rv->ACC_SRC_A1  : rv->ACC_SRC_A0;
+  sint32 comb2  = right ? rv->ACC_SRC_B1  : rv->ACC_SRC_B0;
+  sint32 comb3  = right ? rv->ACC_SRC_C1  : rv->ACC_SRC_C0;
+  sint32 comb4  = right ? rv->ACC_SRC_D1  : rv->ACC_SRC_D0;
+  sint32 m_apf1 = right ? rv->MIX_DEST_A1 : rv->MIX_DEST_A0;
+  sint32 m_apf2 = right ? rv->MIX_DEST_B1 : rv->MIX_DEST_B0;
+  /* volumes */
+  sint32 v_in   = (sint16)(right ? rv->IN_COEF_R : rv->IN_COEF_L);
+  sint32 v_wall = (sint16)rv->IIR_COEF;
+  sint32 v_iir  = (sint16)rv->IIR_ALPHA;
+  sint32 v_apf1 = (sint16)rv->FB_ALPHA;
+  sint32 v_apf2 = (sint16)rv->FB_X;
+
+  sint32 in, in_term, iir_in, same, diff, acc, fa, fb, apf1, apf2;
+
+  in = RVB_SAT16(input);
+  in_term = (in * v_in) >> 14;
+
+  /* same side reflection */
+  iir_in = RVB_SAT16((((RVB_RD(d_same) * v_wall) >> 14) + in_term) >> 1);
+  same = RVB_SAT16((((iir_in * v_iir) >> 14) + (rvb_iir_prev_term(v_iir, RVB_RD(m_same - 2)) >> 14)) >> 1);
+  /* different side reflection */
+  iir_in = RVB_SAT16((((RVB_RD(d_diff) * v_wall) >> 14) + in_term) >> 1);
+  diff = RVB_SAT16((((iir_in * v_iir) >> 14) + (rvb_iir_prev_term(v_iir, RVB_RD(m_diff - 2)) >> 14)) >> 1);
+
+  RVB_WR(m_same, same);
+  RVB_WR(m_diff, diff);
+
+  /* early echo (comb filter) */
+  acc =
+    ((RVB_RD(comb1) * (sint16)rv->ACC_COEF_A) >> 14) +
+    ((RVB_RD(comb2) * (sint16)rv->ACC_COEF_B) >> 14) +
+    ((RVB_RD(comb3) * (sint16)rv->ACC_COEF_C) >> 14) +
+    ((RVB_RD(comb4) * (sint16)rv->ACC_COEF_D) >> 14);
+
+  /* late reverb: two all-pass filters in series */
+  fa = RVB_RD(m_apf1 - (sint32)rv->FB_SRC_A);
+  fb = RVB_RD(m_apf2 - (sint32)rv->FB_SRC_B);
+  apf1 = RVB_SAT16((acc + ((fa * rvb_neg(v_apf1)) >> 14)) >> 1);
+  apf2 = RVB_SAT16(fa + ((((apf1 * v_apf1) >> 14) + ((fb * rvb_neg(v_apf2)) >> 14)) >> 1));
+
+  RVB_WR(m_apf1, apf1);
+  RVB_WR(m_apf2, apf2);
+
+  return RVB_SAT16(fb + ((apf2 * v_apf2) >> 15));
+}
+
 static void EMU_CALL reverb_engine22(struct SPUCORE_STATE *state, uint16 *ram, sint32 *l, sint32 *r) {
-  sint32 input_l = *l;
-  sint32 input_r = *r;
-  sint32 output_l;
-  sint32 output_r;
-  sint32 mix_dest_a0 = state->reverb.current_address + MAKE_REVERB_OFFSET(MIX_DEST_A0);
-  sint32 mix_dest_a1 = state->reverb.current_address + MAKE_REVERB_OFFSET(MIX_DEST_A1);
-  sint32 mix_dest_b0 = state->reverb.current_address + MAKE_REVERB_OFFSET(MIX_DEST_B0);
-  sint32 mix_dest_b1 = state->reverb.current_address + MAKE_REVERB_OFFSET(MIX_DEST_B1);
-  NORMALIZE_REVERB_OFFSET(mix_dest_a0);
-  NORMALIZE_REVERB_OFFSET(mix_dest_a1);
-  NORMALIZE_REVERB_OFFSET(mix_dest_b0);
-  NORMALIZE_REVERB_OFFSET(mix_dest_b1);
-
-  /*
-  ** (Scale these down for now - avoids some clipping)
-  */
-  input_l *= 2;
-  input_r *= 2;
-  input_l /= 3;
-  input_r /= 3;
-
-  /*
-  ** Execute steady state step if necessary
-  */
-  if(state->flags & SPUREG_FLAG_REVERB_ENABLE) {
-    reverb_steadystate22(state, ram, input_l, input_r);
-  }
-
-  /*
-  ** Retrieve wet out L/R
-  ** (pretty certain this is done AFTER the steady state step)
-  */
-  {
-    int al = RAM_SINT32_SAMPLE(mix_dest_a0);
-    int ar = RAM_SINT32_SAMPLE(mix_dest_a1);
-    int bl = RAM_SINT32_SAMPLE(mix_dest_b0);
-    int br = RAM_SINT32_SAMPLE(mix_dest_b1);
-
-    output_l = al + bl;
-    output_r = ar + br;
-  }
-
-  *l = output_l;
-  *r = output_r;
-
+  int write_enable = (state->flags & SPUREG_FLAG_REVERB_ENABLE) ? 1 : 0;
+  *l = reverb_side22_accurate(state, ram, 0, *l, write_enable);
+  *r = reverb_side22_accurate(state, ram, 1, *r, write_enable);
   /*
   ** Advance reverb buffer position
   */
@@ -1491,6 +1412,9 @@ static void EMU_CALL reverb_engine22(struct SPUCORE_STATE *state, uint16 *ram, s
     state->reverb.current_address = state->reverb.safe_start_address;
   }
 }
+
+#undef RVB_RD
+#undef RVB_WR
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -1503,8 +1427,8 @@ static void EMU_CALL reverb_process(struct SPUCORE_STATE *state, uint16 *ram, si
     /*
     ** Get an input sample
     */
-    sint32 l = buf[0];
-    sint32 r = buf[1];
+    sint32 l = RVB_SAT16(buf[0]);
+    sint32 r = RVB_SAT16(buf[1]);
     /*
     ** Put it in the input queue
     */
@@ -1517,79 +1441,23 @@ static void EMU_CALL reverb_process(struct SPUCORE_STATE *state, uint16 *ram, si
       /*
       ** Lowpass/downsample
       */
-#if 1
-      l =
-        (state->reverb.resampler.in_queue_l[(q - 38) & 63]) * reverb_psx_lowpass_coefs[0] +
-        (state->reverb.resampler.in_queue_l[(q - 36) & 63]) * reverb_psx_lowpass_coefs[1] +
-        (state->reverb.resampler.in_queue_l[(q - 34) & 63]) * reverb_psx_lowpass_coefs[2] +
-        (state->reverb.resampler.in_queue_l[(q - 32) & 63]) * reverb_psx_lowpass_coefs[3] +
-        (state->reverb.resampler.in_queue_l[(q - 30) & 63]) * reverb_psx_lowpass_coefs[4] +
-        (state->reverb.resampler.in_queue_l[(q - 28) & 63]) * reverb_psx_lowpass_coefs[5] +
-        (state->reverb.resampler.in_queue_l[(q - 26) & 63]) * reverb_psx_lowpass_coefs[6] +
-        (state->reverb.resampler.in_queue_l[(q - 24) & 63]) * reverb_psx_lowpass_coefs[7] +
-        (state->reverb.resampler.in_queue_l[(q - 22) & 63]) * reverb_psx_lowpass_coefs[8] +
-        (state->reverb.resampler.in_queue_l[(q - 20) & 63]) * reverb_psx_lowpass_coefs[9] +
-        (state->reverb.resampler.in_queue_l[(q - 19) & 63]) * reverb_psx_lowpass_coefs[10] +
-        (state->reverb.resampler.in_queue_l[(q - 18) & 63]) * reverb_psx_lowpass_coefs[9] +
-        (state->reverb.resampler.in_queue_l[(q - 16) & 63]) * reverb_psx_lowpass_coefs[8] +
-        (state->reverb.resampler.in_queue_l[(q - 14) & 63]) * reverb_psx_lowpass_coefs[7] +
-        (state->reverb.resampler.in_queue_l[(q - 12) & 63]) * reverb_psx_lowpass_coefs[6] +
-        (state->reverb.resampler.in_queue_l[(q - 10) & 63]) * reverb_psx_lowpass_coefs[5] +
-        (state->reverb.resampler.in_queue_l[(q - 8) & 63]) * reverb_psx_lowpass_coefs[4] +
-        (state->reverb.resampler.in_queue_l[(q - 6) & 63]) * reverb_psx_lowpass_coefs[3] +
-        (state->reverb.resampler.in_queue_l[(q - 4) & 63]) * reverb_psx_lowpass_coefs[2] +
-        (state->reverb.resampler.in_queue_l[(q - 2) & 63]) * reverb_psx_lowpass_coefs[1] +
-        (state->reverb.resampler.in_queue_l[(q - 0) & 63]) * reverb_psx_lowpass_coefs[0];
-      r =
-        (state->reverb.resampler.in_queue_r[(q - 38) & 63]) * reverb_psx_lowpass_coefs[0] +
-        (state->reverb.resampler.in_queue_r[(q - 36) & 63]) * reverb_psx_lowpass_coefs[1] +
-        (state->reverb.resampler.in_queue_r[(q - 34) & 63]) * reverb_psx_lowpass_coefs[2] +
-        (state->reverb.resampler.in_queue_r[(q - 32) & 63]) * reverb_psx_lowpass_coefs[3] +
-        (state->reverb.resampler.in_queue_r[(q - 30) & 63]) * reverb_psx_lowpass_coefs[4] +
-        (state->reverb.resampler.in_queue_r[(q - 28) & 63]) * reverb_psx_lowpass_coefs[5] +
-        (state->reverb.resampler.in_queue_r[(q - 26) & 63]) * reverb_psx_lowpass_coefs[6] +
-        (state->reverb.resampler.in_queue_r[(q - 24) & 63]) * reverb_psx_lowpass_coefs[7] +
-        (state->reverb.resampler.in_queue_r[(q - 22) & 63]) * reverb_psx_lowpass_coefs[8] +
-        (state->reverb.resampler.in_queue_r[(q - 20) & 63]) * reverb_psx_lowpass_coefs[9] +
-        (state->reverb.resampler.in_queue_r[(q - 19) & 63]) * reverb_psx_lowpass_coefs[10] +
-        (state->reverb.resampler.in_queue_r[(q - 18) & 63]) * reverb_psx_lowpass_coefs[9] +
-        (state->reverb.resampler.in_queue_r[(q - 16) & 63]) * reverb_psx_lowpass_coefs[8] +
-        (state->reverb.resampler.in_queue_r[(q - 14) & 63]) * reverb_psx_lowpass_coefs[7] +
-        (state->reverb.resampler.in_queue_r[(q - 12) & 63]) * reverb_psx_lowpass_coefs[6] +
-        (state->reverb.resampler.in_queue_r[(q - 10) & 63]) * reverb_psx_lowpass_coefs[5] +
-        (state->reverb.resampler.in_queue_r[(q - 8) & 63]) * reverb_psx_lowpass_coefs[4] +
-        (state->reverb.resampler.in_queue_r[(q - 6) & 63]) * reverb_psx_lowpass_coefs[3] +
-        (state->reverb.resampler.in_queue_r[(q - 4) & 63]) * reverb_psx_lowpass_coefs[2] +
-        (state->reverb.resampler.in_queue_r[(q - 2) & 63]) * reverb_psx_lowpass_coefs[1] +
-        (state->reverb.resampler.in_queue_r[(q - 0) & 63]) * reverb_psx_lowpass_coefs[0];
-#else
-      l = 0;
-      r = 0;
-
-      for (n = 47; n >= 0; n -= 8) {
-        l +=
-          (state->reverb.resampler.in_queue_l[(q - n + 0) & 63]) * reverb_psx_lowpass_coefs[n - 0] +
-          (state->reverb.resampler.in_queue_l[(q - n + 1) & 63]) * reverb_psx_lowpass_coefs[n - 1] +
-          (state->reverb.resampler.in_queue_l[(q - n + 2) & 63]) * reverb_psx_lowpass_coefs[n - 2] +
-          (state->reverb.resampler.in_queue_l[(q - n + 3) & 63]) * reverb_psx_lowpass_coefs[n - 3] +
-          (state->reverb.resampler.in_queue_l[(q - n + 4) & 63]) * reverb_psx_lowpass_coefs[n - 4] +
-          (state->reverb.resampler.in_queue_l[(q - n + 5) & 63]) * reverb_psx_lowpass_coefs[n - 5] +
-          (state->reverb.resampler.in_queue_l[(q - n + 6) & 63]) * reverb_psx_lowpass_coefs[n - 6] +
-          (state->reverb.resampler.in_queue_l[(q - n + 7) & 63]) * reverb_psx_lowpass_coefs[n - 7];
-        r +=
-          (state->reverb.resampler.in_queue_r[(q - n + 0) & 63]) * reverb_psx_lowpass_coefs[n - 0] +
-          (state->reverb.resampler.in_queue_r[(q - n + 1) & 63]) * reverb_psx_lowpass_coefs[n - 1] +
-          (state->reverb.resampler.in_queue_r[(q - n + 2) & 63]) * reverb_psx_lowpass_coefs[n - 2] +
-          (state->reverb.resampler.in_queue_r[(q - n + 3) & 63]) * reverb_psx_lowpass_coefs[n - 3] +
-          (state->reverb.resampler.in_queue_r[(q - n + 4) & 63]) * reverb_psx_lowpass_coefs[n - 4] +
-          (state->reverb.resampler.in_queue_r[(q - n + 5) & 63]) * reverb_psx_lowpass_coefs[n - 5] +
-          (state->reverb.resampler.in_queue_r[(q - n + 6) & 63]) * reverb_psx_lowpass_coefs[n - 6] +
-          (state->reverb.resampler.in_queue_r[(q - n + 7) & 63]) * reverb_psx_lowpass_coefs[n - 7];
+      /*
+      ** each product is shifted right by 14, the products are summed, and the sum is halved.
+      */
+      static const int taps[21] = {
+        38, 36, 34, 32, 30, 28, 26, 24, 22, 20, 19, 18, 16, 14, 12, 10, 8, 6, 4, 2, 0
+      };
+      static const int coef[21] = {
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0
+      };
+      sint32 al = 0, ar = 0;
+      int t;
+      for(t = 0; t < 21; t++) {
+        al += (state->reverb.resampler.in_queue_l[(q - taps[t]) & 63] * reverb_psx_lowpass_coefs[coef[t]]) >> 14;
+        ar += (state->reverb.resampler.in_queue_r[(q - taps[t]) & 63] * reverb_psx_lowpass_coefs[coef[t]]) >> 14;
       }
-#endif
-
-      l >>= 15;
-      r >>= 15;
+      l = al >> 1;
+      r = ar >> 1;
 
 /*
       l =
@@ -1617,50 +1485,36 @@ static void EMU_CALL reverb_process(struct SPUCORE_STATE *state, uint16 *ram, si
       /*
       ** Put the new stuff into the output queue
       */
-      state->reverb.resampler.out_queue_l[q & 15] = l;
-      state->reverb.resampler.out_queue_r[q & 15] = r;
+      state->reverb.resampler.out_queue_l[q & 63] = l;
+      state->reverb.resampler.out_queue_r[q & 63] = r;
     }
     /*
     ** Upsample
     */
     /*
-    ** Upsample using the same technique as for ADPCM samples
-    ** (may or may not be right, sounds okay though)
+    ** Same 39-tap FIR as the downsampler
     */
-#define gauss_table_0x000 gauss_shuffled_reverse_table[0x200]
-#define gauss_table_0x100 gauss_shuffled_reverse_table[0x201]
-#define gauss_table_0x200 gauss_shuffled_reverse_table[0x202]
-#define gauss_table_0x300 gauss_shuffled_reverse_table[0x203]
-#define gauss_table_0x080 gauss_shuffled_reverse_table[0x000]
-#define gauss_table_0x180 gauss_shuffled_reverse_table[0x001]
-#define gauss_table_0x280 gauss_shuffled_reverse_table[0x002]
-#define gauss_table_0x380 gauss_shuffled_reverse_table[0x003]
-    if(q & 1) {
-      l =
-        (state->reverb.resampler.out_queue_l[(q - 6) & 15]) * gauss_table_0x080 +
-        (state->reverb.resampler.out_queue_l[(q - 4) & 15]) * gauss_table_0x180 +
-        (state->reverb.resampler.out_queue_l[(q - 2) & 15]) * gauss_table_0x280 +
-        (state->reverb.resampler.out_queue_l[(q - 0) & 15]) * gauss_table_0x380;
-      l >>= 15;
-      r =
-        (state->reverb.resampler.out_queue_r[(q - 6) & 15]) * gauss_table_0x080 +
-        (state->reverb.resampler.out_queue_r[(q - 4) & 15]) * gauss_table_0x180 +
-        (state->reverb.resampler.out_queue_r[(q - 2) & 15]) * gauss_table_0x280 +
-        (state->reverb.resampler.out_queue_r[(q - 0) & 15]) * gauss_table_0x380;
-      r >>= 15;
+    if (q & 1) {
+      int j;
+      l = 0;
+      r = 0;
+      for (j = 0; j < 10; j++) {
+        l += reverb_psx_lowpass_coefs[j] * (
+          state->reverb.resampler.out_queue_l[(q - 2 * j) & 63] +
+          state->reverb.resampler.out_queue_l[(q - 38 + 2 * j) & 63]
+        );
+        r += reverb_psx_lowpass_coefs[j] * (
+          state->reverb.resampler.out_queue_r[(q - 2 * j) & 63] +
+          state->reverb.resampler.out_queue_r[(q - 38 + 2 * j) & 63]
+        );
+      }
+      l >>= 14;
+      r >>= 14;
+      l = RVB_SAT16(l);
+      r = RVB_SAT16(r);
     } else {
-      l =
-        (state->reverb.resampler.out_queue_l[(q - 7) & 15]) * gauss_table_0x000 +
-        (state->reverb.resampler.out_queue_l[(q - 5) & 15]) * gauss_table_0x100 +
-        (state->reverb.resampler.out_queue_l[(q - 3) & 15]) * gauss_table_0x200 +
-        (state->reverb.resampler.out_queue_l[(q - 1) & 15]) * gauss_table_0x300;
-      l >>= 15;
-      r =
-        (state->reverb.resampler.out_queue_r[(q - 7) & 15]) * gauss_table_0x000 +
-        (state->reverb.resampler.out_queue_r[(q - 5) & 15]) * gauss_table_0x100 +
-        (state->reverb.resampler.out_queue_r[(q - 3) & 15]) * gauss_table_0x200 +
-        (state->reverb.resampler.out_queue_r[(q - 1) & 15]) * gauss_table_0x300;
-      r >>= 15;
+      l = state->reverb.resampler.out_queue_l[(q - 19) & 63];
+      r = state->reverb.resampler.out_queue_r[(q - 19) & 63];
     }
     /*
     ** Advance queue position, write output, all that good stuff
@@ -1794,8 +1648,8 @@ static void EMU_CALL render(struct SPUCORE_STATE *state, uint16 *ram, sint16 *bu
       sint32 q_r = (v_r * ibuf[i]) >> 16;
       if(main_l) ibufmix[2*i+0] += q_l;
       if(main_r) ibufmix[2*i+1] += q_r;
-      if(verb_l) ibufrvb[2*i+0] += q_l;
-      if(verb_r) ibufrvb[2*i+1] += q_r;
+      if(verb_l) ibufrvb[2*i+0] += (v_l * ibuf[i]) >> 15;
+      if(verb_r) ibufrvb[2*i+1] += (v_r * ibuf[i]) >> 15;
     }
   }
 
@@ -1865,8 +1719,9 @@ static void EMU_CALL render(struct SPUCORE_STATE *state, uint16 *ram, sint16 *bu
       r_r *= (sint64)r_v_r;
       q_l >>= 15;
       q_r >>= 15;
-      r_l >>= 15;
-      r_r >>= 15;
+      /* full-scale reverb output back to HE's half-scale mix */
+      r_l >>= 16;
+      r_r >>= 16;
       q_l += r_l;
       q_r += r_r;
       CLIP_PCM_2(q_l, q_r);
@@ -2109,6 +1964,10 @@ uint32 EMU_CALL spucore_getreg_voice(void *state, uint32 voice, uint32 n) {
   case SPUREG_VOICE_ADSR2: return SPUCORESTATE->chan[voice].env.reg_sr;
   case SPUREG_VOICE_ENVX :
     if(SPUCORESTATE->chan[voice].env.state == ENVELOPE_STATE_OFF) return 0;
+    switch(((SPUCORESTATE->chan[voice].env.level) >> 30) & 3) {
+    case 2: return 0x7FFF;
+    case 3: return 0;
+    }
     return (SPUCORESTATE->chan[voice].env.level) >> 16;
   case SPUREG_VOICE_SSA  : return SPUCORESTATE->chan[voice].sample.start_block_addr;
   case SPUREG_VOICE_LSAX : return SPUCORESTATE->chan[voice].sample.loop_block_addr;

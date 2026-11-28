@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-option(USE_STATIC_MSVC_RUNTIME "Use static MSVC runtime (/MT)" ON)
+option(USE_STATIC_MSVC_RUNTIME "Use static MSVC runtime (/MT)" OFF)
 
 if(USE_STATIC_MSVC_RUNTIME AND NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -24,7 +24,6 @@ target_sources(highly_experimental
         src/psx.c
         src/r3000.c
         src/r3000asm.c
-        src/r3000dis.c
         src/spu.c
         src/spucore.c
         src/vfs.c
@@ -60,13 +59,13 @@ if(MSVC)
     target_compile_options(highly_experimental
         PRIVATE
             /W3
-            /O2
+            $<$<CONFIG:Release>:/O2 /Ob2>
     )
 else()
     target_compile_options(highly_experimental
         PRIVATE
-            -O3
             -Wall
+            -fwrapv # the emulator relies on signed integers wrapping around on overflow
+            $<$<CONFIG:Release>:-O3>
     )
 endif()
-
