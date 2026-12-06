@@ -107,8 +107,60 @@ static const sint16 gauss_shuffled_reverse_table[1024] = {
  0xffff, 0x14d4, 0x5997, 0x1116, 0xffff, 0x1490, 0x599e, 0x1153, 0xffff, 0x144d, 0x59a4, 0x118f, 0xffff, 0x140b, 0x59a9, 0x11cd,
  0xffff, 0x13c9, 0x59ad, 0x120b, 0xffff, 0x1388, 0x59b0, 0x1249, 0xffff, 0x1347, 0x59b2, 0x1288, 0xffff, 0x1307, 0x59b3, 0x12c7,
 };
-
-static sint32 ratelogtable[32+128];
+static const uint16 env_rate_inc[128] = {
+  0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000,
+  0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000,
+  0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000,
+  0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000,
+  0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000,
+  0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000,
+  0x4000, 0x4000, 0x4000, 0x4000, 0x2000, 0x2000, 0x2000, 0x2000,
+  0x1000, 0x1000, 0x1000, 0x1000, 0x0800, 0x0800, 0x0800, 0x0800,
+  0x0400, 0x0400, 0x0400, 0x0400, 0x0200, 0x0200, 0x0200, 0x0200,
+  0x0100, 0x0100, 0x0100, 0x0100, 0x0080, 0x0080, 0x0080, 0x0080,
+  0x0040, 0x0040, 0x0040, 0x0040, 0x0020, 0x0020, 0x0020, 0x0020,
+  0x0010, 0x0010, 0x0010, 0x0010, 0x0008, 0x0008, 0x0008, 0x0008,
+  0x0004, 0x0004, 0x0004, 0x0004, 0x0002, 0x0002, 0x0002, 0x0002,
+  0x0001, 0x0001, 0x0001, 0x0001, 0x0001, 0x0001, 0x0001, 0x0001,
+  0x0001, 0x0001, 0x0001, 0x0001, 0x0001, 0x0001, 0x0001, 0x0001,
+  0x0001, 0x0001, 0x0001, 0x0001, 0x0001, 0x0001, 0x0001, 0x0000,
+};
+static const sint16 env_rate_up[128] = {
+  14336, 12288, 10240,  8192,  7168,  6144,  5120,  4096,
+   3584,  3072,  2560,  2048,  1792,  1536,  1280,  1024,
+    896,   768,   640,   512,   448,   384,   320,   256,
+    224,   192,   160,   128,   112,    96,    80,    64,
+     56,    48,    40,    32,    28,    24,    20,    16,
+     14,    12,    10,     8,     7,     6,     5,     4,
+      7,     6,     5,     4,     7,     6,     5,     4,
+      7,     6,     5,     4,     7,     6,     5,     4,
+      7,     6,     5,     4,     7,     6,     5,     4,
+      7,     6,     5,     4,     7,     6,     5,     4,
+      7,     6,     5,     4,     7,     6,     5,     4,
+      7,     6,     5,     4,     7,     6,     5,     4,
+      7,     6,     5,     4,     7,     6,     5,     4,
+      7,     6,     5,     4,     7,     6,     5,     4,
+      7,     6,     5,     4,     7,     6,     5,     4,
+      7,     6,     5,     4,     7,     6,     5,     4,
+};
+static const sint16 env_rate_down[128] = {
+  -16384, -14336, -12288, -10240,  -8192,  -7168,  -6144,  -5120,
+   -4096,  -3584,  -3072,  -2560,  -2048,  -1792,  -1536,  -1280,
+   -1024,   -896,   -768,   -640,   -512,   -448,   -384,   -320,
+    -256,   -224,   -192,   -160,   -128,   -112,    -96,    -80,
+     -64,    -56,    -48,    -40,    -32,    -28,    -24,    -20,
+     -16,    -14,    -12,    -10,     -8,     -7,     -6,     -5,
+      -8,     -7,     -6,     -5,     -8,     -7,     -6,     -5,
+      -8,     -7,     -6,     -5,     -8,     -7,     -6,     -5,
+      -8,     -7,     -6,     -5,     -8,     -7,     -6,     -5,
+      -8,     -7,     -6,     -5,     -8,     -7,     -6,     -5,
+      -8,     -7,     -6,     -5,     -8,     -7,     -6,     -5,
+      -8,     -7,     -6,     -5,     -8,     -7,     -6,     -5,
+      -8,     -7,     -6,     -5,     -8,     -7,     -6,     -5,
+      -8,     -7,     -6,     -5,     -8,     -7,     -6,     -5,
+      -8,     -7,     -6,     -5,     -8,     -7,     -6,     -5,
+      -8,     -7,     -6,     -5,     -8,     -7,     -6,     -5,
+};
 
 /*
 // v1.10 coefs - normalized from v1.04
@@ -215,42 +267,10 @@ static const sint32 reverb_psx_lowpass_coefs[48] = {
 #endif
 
 
-static const int noisetable[] = {
-    1, 0, 0, 1, 0, 1, 1, 0,
-    1, 0, 0, 1, 0, 1, 1, 0,
-    1, 0, 0, 1, 0, 1, 1, 0,
-    1, 0, 0, 1, 0, 1, 1, 0,
-    0, 1, 1, 0, 1, 0, 0, 1,
-    0, 1, 1, 0, 1, 0, 0, 1,
-    0, 1, 1, 0, 1, 0, 0, 1,
-    0, 1, 1, 0, 1, 0, 0, 1
-};
-
 /*
 ** Static init
 */
 sint32 EMU_CALL spucore_init(void) {
-  sint32 i;
-
-  memset(ratelogtable, 0, sizeof(ratelogtable));
-  ratelogtable[32-8] = 1;
-  ratelogtable[32-7] = 1;
-  ratelogtable[32-6] = 1;
-  ratelogtable[32-5] = 1;
-  ratelogtable[32-4] = 2;
-  ratelogtable[32-3] = 2;
-  ratelogtable[32-2] = 3;
-  ratelogtable[32-1] = 3;
-  ratelogtable[32+0] = 4;
-  ratelogtable[32+1] = 5;
-  ratelogtable[32+2] = 6;
-  ratelogtable[32+3] = 7;
-  for(i = 4; i < 128; i++) {
-    uint32 n = 2*ratelogtable[32+i-4];
-    if(n > 0x20000000) n = 0x20000000;
-    ratelogtable[32+i] = n;
-  }
-
   return 0;
 }
 
@@ -285,11 +305,16 @@ struct SPUCORE_SAMPLE {
 struct SPUCORE_ENVELOPE {
   uint32 reg_ad;
   uint32 reg_sr;
-  sint32 level;
-  sint32 delta;
+  sint32 level;    /* 0 to 0x7FFF (negative for one sample, see envelope_step) */
+  uint32 counter;  /* a step when it reaches 0x8000 */
+  uint32 inc;      /* counter increase per sample */
+  sint32 step;     /* level change at the next step */
+  sint32 base;     /* step of the rate (exponential decrease: before scaling) */
+  sint32 period;   /* samples between two steps, minus 1 (counter from 0) */
+  int    expdec;   /* step = base * level >> 15 */
+  int    expinc;   /* exponential increase still under 0x6000 */
   int    state;
-  sint32 cachemax;
-  int    decay_step_held;
+  sint32 cachemax; /* samples before the next step */
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -650,7 +675,7 @@ static uint32 EMU_CALL resampler(
       s += k;
       if(sample->state == SAMPLE_STATE_OFF) break;
       if(irq_state && irq_state->offset - sample->block_addr < 16 && irq_triggered_cycle == 0xFFFFFFFF) {
-        irq_triggered_cycle = s * phase_inc;
+        irq_triggered_cycle = s;
       }
       decode_sample_block(ram, memmax, sample, 1);
       ph -= 0x1C000;
@@ -658,7 +683,6 @@ static uint32 EMU_CALL resampler(
       s++;
     }
   } else {
-    uint32 t = 0;
     for(s = 0; s < n; s++) {
       sint32 *source_signal;
       sint16 *mygauss;
@@ -666,7 +690,7 @@ static uint32 EMU_CALL resampler(
       if(ph >= 0x1C000) {
         if(sample->state == SAMPLE_STATE_OFF) break;
         if(irq_state && irq_state->offset - sample->block_addr < 16 && irq_triggered_cycle == 0xFFFFFFFF) {
-          irq_triggered_cycle = t;
+          irq_triggered_cycle = s;
         }
         decode_sample_block(ram, memmax, sample, 0);
         ph -= 0x1C000;
@@ -683,12 +707,11 @@ static uint32 EMU_CALL resampler(
 
       *dest++ = sum;
       ph += phase_inc;
-      t += phase_inc;
     }
   }
 
   if(irq_state && irq_triggered_cycle != 0xFFFFFFFF) {
-    irq_triggered_cycle = (irq_triggered_cycle * 768) >> 12;
+    irq_triggered_cycle = irq_triggered_cycle * 768;
     if(irq_triggered_cycle < irq_state->triggered_cycle) irq_state->triggered_cycle = irq_triggered_cycle;
   }
 
@@ -710,7 +733,7 @@ static uint32 EMU_CALL resampler_modulated(
   struct SPUCORE_IRQ_STATE *irq_state
 ) {
   uint32 irq_triggered_cycle = 0xFFFFFFFF;
-  uint32 s, t = 0;
+  uint32 s;
   uint32 ph; //, phl;
   uint32 pimod;
   ph = sample->phase;
@@ -719,7 +742,7 @@ static uint32 EMU_CALL resampler_modulated(
       if(ph >= 0x1C000) {
         if(sample->state == SAMPLE_STATE_OFF) break;
         if(irq_state && irq_state->offset - sample->block_addr < 16 && irq_triggered_cycle == 0xFFFFFFFF) {
-          irq_triggered_cycle = t;
+          irq_triggered_cycle = s;
         }
         decode_sample_block(ram, memmax, sample, 1);
         ph -= 0x1C000;
@@ -728,7 +751,6 @@ static uint32 EMU_CALL resampler_modulated(
       if(pimod > 0x3FFF) pimod = 0x3FFF;
       else if(pimod < 1) pimod = 1;
       ph += pimod;
-      t += pimod;
     }
   } else {
     for(s = 0; s < n; s++) {
@@ -738,7 +760,7 @@ static uint32 EMU_CALL resampler_modulated(
       if(ph >= 0x1C000) {
         if(sample->state == SAMPLE_STATE_OFF) break;
         if(irq_state && irq_state->offset - sample->block_addr < 16 && irq_triggered_cycle == 0xFFFFFFFF) {
-          irq_triggered_cycle = t;
+          irq_triggered_cycle = s;
         }
         decode_sample_block(ram, memmax, sample, 0);
         ph -= 0x1C000;
@@ -758,12 +780,11 @@ static uint32 EMU_CALL resampler_modulated(
       if(pimod > 0x3FFF) pimod = 0x3FFF;
       else if(pimod < 1) pimod = 1;
       ph += pimod;
-      t += pimod;
     }
   }
 
   if(irq_state && irq_triggered_cycle != 0xFFFFFFFF) {
-    irq_triggered_cycle = (irq_triggered_cycle * 768) >> 12;
+    irq_triggered_cycle = irq_triggered_cycle * 768;
     if(irq_triggered_cycle < irq_state->triggered_cycle) irq_state->triggered_cycle = irq_triggered_cycle;
   }
 
@@ -784,192 +805,119 @@ static uint32 EMU_CALL resampler_modulated(
 #define MY_RM (((env->reg_sr)>> 5)&0x01)
 #define MY_RR (((env->reg_sr)>> 0)&0x1F)
 
-/*
-** - Sets the current envelope slope
-** - Returns the max number of samples that can be processed at the current
-**   slope
-*/
-static EMU_INLINE sint32 EMU_CALL envelope_do(struct SPUCORE_ENVELOPE *env) {
-  sint32 target = 0;
-  /*
-  ** Clip envelope value in case it wrapped around
-  */
-  switch(((env->level) >> 30) & 3) {
-  case 2: env->level = 0x7FFFFFFF; break;
-  case 3: env->level = 0x00000000; break;
-  }
+#define ENVELOPE_NEVER (0x7FFFFFFF)
+
+static EMU_INLINE void EMU_CALL envelope_setup(struct SPUCORE_ENVELOPE *env) {
+  uint32 rate, inc;
+  sint32 step;
+  int exp_mode, dec;
   switch(env->state) {
-  case ENVELOPE_STATE_ATTACK : goto attack;
-  case ENVELOPE_STATE_DECAY  : goto decay;
-  case ENVELOPE_STATE_SUSTAIN: goto sustain;
-  case ENVELOPE_STATE_RELEASE: goto release;
+  case ENVELOPE_STATE_ATTACK : rate = MY_AR;      exp_mode = MY_AM; dec = 0;     break;
+  case ENVELOPE_STATE_DECAY  : rate = MY_DR << 2; exp_mode = 1;     dec = 1;     break;
+  case ENVELOPE_STATE_SUSTAIN: rate = MY_SR;      exp_mode = MY_SM; dec = MY_SD; break;
+  case ENVELOPE_STATE_RELEASE:
+    if(env->level <= 0) { env->level = 0; env->state = ENVELOPE_STATE_OFF; env->cachemax = ENVELOPE_NEVER; return; }
+    rate = MY_RR << 2; exp_mode = MY_RM; dec = 1;
+    break;
   default:
-    env->state = ENVELOPE_STATE_OFF;
     env->level = 0;
-    env->delta = 0;
-    return 1;
+    env->inc = 0;
+    env->step = 0;
+    env->cachemax = ENVELOPE_NEVER;
+    return;
   }
-attack:
-  if(env->level == 0x7FFFFFFF) {
-    env->state = ENVELOPE_STATE_DECAY;
-    goto decay;
-  }
-  /* log */
-  if(MY_AM) {
-    if(env->level < 0x60000000) {
-      target = 0x60000000;
-      env->delta = ratelogtable[32+(MY_AR^0x7F)-0x10];
-    } else {
-      target = 0x7FFFFFFF;
-      env->delta = ratelogtable[32+(MY_AR^0x7F)-0x18];
-    }
-  /* linear */
+  inc = env_rate_inc[rate];
+  /* the slowest setting of each rate never steps */
+  if(rate == ((env->state == ENVELOPE_STATE_DECAY || env->state == ENVELOPE_STATE_RELEASE) ? 0x7Cu : 0x7Fu)) inc = 0;
+  if(dec) {
+    step = env_rate_down[rate];
+    if(exp_mode) step = (step * env->level) >> 15;
   } else {
-    target = 0x7FFFFFFF;
-    env->delta = ratelogtable[32+(MY_AR^0x7F)-0x10];
+    step = env_rate_up[rate];
+    if(exp_mode && env->level >= 0x6000) {
+      if(rate < 0x28) step >>= 2;
+      else if(rate >= 0x2C) inc >>= 2;
+      else { step >>= 1; inc >>= 1; }
+    }
   }
-  goto domax;
+  env->inc = inc;
+  env->step = step;
+  env->base = dec ? env_rate_down[rate] : step;
+  env->expdec = dec && exp_mode;
+  env->expinc = !dec && exp_mode && env->level < 0x6000;
+  env->period = inc ? (sint32)(0x8000 / inc) - 1 : 0;
+  /* no more steps: never, or a sustain that reached its end */
+  if(!inc || (env->state == ENVELOPE_STATE_SUSTAIN && (dec ? env->level <= 0 : env->level >= 0x7FFF))) {
+    env->cachemax = ENVELOPE_NEVER;
+    return;
+  }
+  if(env->counter >= 0x8000) env->counter = 0x7FFF;
+  /* samples before the one where the counter reaches 0x8000 (the
+     increments are powers of 2: no division on a step every sample) */
+  if(inc >= 0x8000 - env->counter) env->cachemax = 0;
+  else if(!env->counter) env->cachemax = 0x8000 / inc - 1;
+  else env->cachemax = (0x8000 - env->counter + inc - 1) / inc - 1;
+}
 
-decay:
-  if((((env->level)>>27)&0xF) <= ((sint32)(MY_SL))) {
-    if(env->level == 0x7FFFFFFF) {
-      sint32 dr = MY_DR;
-      sint32 wait = (dr > 11) ? (1 << (dr - 11)) : 1;
-      sint32 step = (-8 * (1 << ((dr < 11) ? (11 - dr) : 0)) * 0x7FFF) >> 15;
-      if(wait > 1 && !env->decay_step_held) {
-        env->decay_step_held = 1;
-        env->delta = 0;
-        return wait - 1;
-      }
-      env->decay_step_held = 0;
-      env->delta = ((0x7FFF + step) * 0x10000) - 0x7FFFFFFF;
-      return 1;
-    }
-    env->state = ENVELOPE_STATE_SUSTAIN;
-    goto sustain;
+/* The step, on the sample where the counter reached 0x8000 */
+static EMU_INLINE void EMU_CALL envelope_step(struct SPUCORE_ENVELOPE *env) {
+  sint32 level;
+  int state;
+  if(env->level < 0) {
+    /* one sample under 0 after a linear decrease */
+    env->level = 0;
+    if(env->state == ENVELOPE_STATE_RELEASE) env->state = ENVELOPE_STATE_OFF;
+    envelope_setup(env);
+    return;
   }
-  target = env->level & (~0x07FFFFFF);
-  switch(((env->level)>>28)&0x7) {
-  case 0: env->delta = -ratelogtable[32+(4*(MY_DR^0x1F))-0x18+0];  break;
-  case 1: env->delta = -ratelogtable[32+(4*(MY_DR^0x1F))-0x18+4];  break;
-  case 2: env->delta = -ratelogtable[32+(4*(MY_DR^0x1F))-0x18+6];  break;
-  case 3: env->delta = -ratelogtable[32+(4*(MY_DR^0x1F))-0x18+8];  break;
-  case 4: env->delta = -ratelogtable[32+(4*(MY_DR^0x1F))-0x18+9];  break;
-  case 5: env->delta = -ratelogtable[32+(4*(MY_DR^0x1F))-0x18+10]; break;
-  case 6: env->delta = -ratelogtable[32+(4*(MY_DR^0x1F))-0x18+11]; break;
-  case 7: env->delta = -ratelogtable[32+(4*(MY_DR^0x1F))-0x18+12]; break;
+  env->counter = 0;
+  level = env->level + env->step;
+  state = env->state;
+  switch(state) {
+  case ENVELOPE_STATE_ATTACK:
+    if(level >= 0x7FFF) { level = 0x7FFF; env->state = ENVELOPE_STATE_DECAY; }
+    break;
+  case ENVELOPE_STATE_DECAY:
+    if(level < 0) level = 0;
+    if(level < (sint32)((MY_SL + 1) << 11)) env->state = ENVELOPE_STATE_SUSTAIN;
+    break;
+  case ENVELOPE_STATE_SUSTAIN:
+    if(level > 0x7FFF) level = 0x7FFF;
+    break;
+  case ENVELOPE_STATE_RELEASE:
+    if(level == 0) env->state = ENVELOPE_STATE_OFF;
+    break;
   }
-  goto domax;
-
-sustain:
-  if(!MY_SD) {
-    if(env->level == 0x7FFFFFFF) {
-      env->delta = 0;
-      return 0x7FFFFFFF;
-    }
-    /* log */
-    if(MY_SM) {
-      if(env->level < 0x60000000) {
-        target = 0x60000000;
-        env->delta = ratelogtable[32+(MY_SR^0x7F)-0x10];
-      } else {
-        target = 0x7FFFFFFF;
-        env->delta = ratelogtable[32+(MY_SR^0x7F)-0x18];
-      }
-    /* linear */
-    } else {
-      target = 0x7FFFFFFF;
-      env->delta = ratelogtable[32+(MY_SR^0x7F)-0x10];
-    }
-  } else {
-    if(env->level == 0x00000000) {
-      env->delta = 0;
-      return 0x7FFFFFFF;
-    }
-    /* log */
-    if(MY_SM) {
-      target = ((env->level)&(~0x0FFFFFFF));
-      switch(((env->level)>>28)&0x7) {
-      case 0: env->delta = -ratelogtable[32+(MY_SR^0x7F)-0x1B+0];  break;
-      case 1: env->delta = -ratelogtable[32+(MY_SR^0x7F)-0x1B+4];  break;
-      case 2: env->delta = -ratelogtable[32+(MY_SR^0x7F)-0x1B+6];  break;
-      case 3: env->delta = -ratelogtable[32+(MY_SR^0x7F)-0x1B+8];  break;
-      case 4: env->delta = -ratelogtable[32+(MY_SR^0x7F)-0x1B+9];  break;
-      case 5: env->delta = -ratelogtable[32+(MY_SR^0x7F)-0x1B+10]; break;
-      case 6: env->delta = -ratelogtable[32+(MY_SR^0x7F)-0x1B+11]; break;
-      case 7: env->delta = -ratelogtable[32+(MY_SR^0x7F)-0x1B+12]; break;
-      }
-    /* linear */
-    } else {
-      target = 0x00000000;
-      env->delta = -ratelogtable[32+(MY_SR^0x7F)-0x0F];
-    }
+  env->level = level;
+  if(level < 0) {
+    env->cachemax = 0; /* back to 0 on the next sample */
+    return;
   }
-  goto domax;
-
-release:
-  if(env->level == 0) {
-    env->delta = 0;
-    env->state = ENVELOPE_STATE_OFF;
-    return 1;
+  /* Same phase, same rate: only the exponential terms move (a step every
+     sample is common, and this is the path it takes) */
+  if(env->state == state && !(env->expinc && level >= 0x6000) &&
+     !(state == ENVELOPE_STATE_SUSTAIN && (level == 0 || level == 0x7FFF))) {
+    if(env->expdec) env->step = (env->base * level) >> 15;
+    env->cachemax = env->period;
+    return;
   }
-  /* log */
-  if(MY_RM) {
-    target = ((env->level) & (~0x0FFFFFFF));
-    switch(((env->level)>>28)&0x7) {
-    case 0: env->delta = -ratelogtable[32+(4*(MY_RR^0x1F))-0x18+0];  break;
-    case 1: env->delta = -ratelogtable[32+(4*(MY_RR^0x1F))-0x18+4];  break;
-    case 2: env->delta = -ratelogtable[32+(4*(MY_RR^0x1F))-0x18+6];  break;
-    case 3: env->delta = -ratelogtable[32+(4*(MY_RR^0x1F))-0x18+8];  break;
-    case 4: env->delta = -ratelogtable[32+(4*(MY_RR^0x1F))-0x18+9];  break;
-    case 5: env->delta = -ratelogtable[32+(4*(MY_RR^0x1F))-0x18+10]; break;
-    case 6: env->delta = -ratelogtable[32+(4*(MY_RR^0x1F))-0x18+11]; break;
-    case 7: env->delta = -ratelogtable[32+(4*(MY_RR^0x1F))-0x18+12]; break;
-    }
-  /* linear */
-  } else {
-    target = 0;
-    env->delta = -ratelogtable[32+(4*(MY_RR^0x1F))-0x0C];
-  }
-  goto domax;
-
-domax:
-  { sint32 max;
-    if(env->delta) {
-      max = (target - (env->level)) / (env->delta);
-    } else {
-      max = 0x7FFFFFFF;
-    }
-    max--;
-    if(max < 1) max = 1;
-    return max;
-  }
+  envelope_setup(env);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 
 static void EMU_CALL envelope_prime(struct SPUCORE_ENVELOPE *env) {
-//  if(env->state != ENVELOPE_STATE_OFF) {
-//if(env->state!=ENVELOPE_STATE_RELEASE){
-//    OutputDebugString("envelope re-prime\n");
-//}
-//  }
-
-//EMUTRACE2("[eprime %04X %04X]",env->reg_ad_x,env->reg_sr_x);
-
-  env->level = 1;
+  env->level = 0;
+  env->counter = 0;
   env->state = ENVELOPE_STATE_ATTACK;
-  env->delta = 1;
-  env->decay_step_held = 0;
-
-  env->cachemax = 0;
+  envelope_setup(env);
 }
 
 static void EMU_CALL envelope_release(struct SPUCORE_ENVELOPE *env) {
   if(env->state != ENVELOPE_STATE_OFF) {
     env->state = ENVELOPE_STATE_RELEASE;
+    envelope_setup(env);
   }
-  env->cachemax = 0;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1060,33 +1008,57 @@ static int EMU_CALL enveloper(
 ) {
   int i = 0;
   while(i < samples) {
-    sint32 e, d, max;
+    sint32 n, e;
     if(env->state == ENVELOPE_STATE_OFF) break;
-    max = env->cachemax;
-    if(!max) {
-      max = envelope_do(env);
-      env->cachemax = max;
+    if(!env->cachemax) {
+      /* a step: this sample already has the new level */
+      envelope_step(env);
+      if(env->state == ENVELOPE_STATE_OFF) break;
+      if(buf) buf[i] = (buf[i] * env->level) >> 15;
+      i++;
+      /* A step on every sample (fast rates, common in decays and releases):
+         the same steps without the checks of envelope_step, as long as the
+         phase stays the same; the sample that would change it goes back
+         through envelope_step */
+      if(!env->cachemax && !env->period && env->level >= 0) {
+        sint32 lv = env->level, st = env->step, lo, hi;
+        const sint32 base = env->base;
+        const int expdec = env->expdec;
+        if(st < 0) {
+          lo = (env->state == ENVELOPE_STATE_DECAY) ? (sint32)((MY_SL + 1) << 11) : 1;
+          hi = 0x7FFF;
+        } else {
+          lo = 0;
+          hi = env->expinc ? 0x5FFF : 0x7FFE;
+        }
+        while(i < samples) {
+          sint32 nl = lv + st;
+          if(nl < lo || nl > hi) break;
+          lv = nl;
+          if(expdec) st = (base * lv) >> 15;
+          if(buf) buf[i] = (buf[i] * lv) >> 15;
+          i++;
+        }
+        env->level = lv;
+        env->step = st;
+      }
+      continue;
+    }
+    n = env->cachemax;
+    if(n > samples - i) n = samples - i;
+    if(env->cachemax != ENVELOPE_NEVER) {
+      env->cachemax -= n;
+      env->counter += n * env->inc;
     }
     e = env->level;
-    d = env->delta;
-    if(max < 1) max = 1;
-    if(max > (samples - i)) { max = samples - i; }
-    env->cachemax -= max;
     if(!buf) {
-      i += max;
-      e += max * d;
+      i += n;
+    } else if(e == 0x7FFF) {
+      /* full level: (b * 0x7FFF) >> 15 */
+      for(; n; n--, i++) buf[i] = (buf[i] * 0x7FFF) >> 15;
     } else {
-      while(max--) {
-        sint32 b = buf[i];
-        b *= (e >> 16);
-        b >>= 15;
-        buf[i] = b;
-        e += d;
-        i++;
-      }
+      for(; n; n--, i++) buf[i] = (buf[i] * e) >> 15;
     }
-    env->level = e;
-    env->delta = d;
   }
   return i;
 }
@@ -1239,21 +1211,24 @@ static int EMU_CALL render_channel_mono(
 static void EMU_CALL render_noise(
   struct SPUCORE_STATE *state,
   sint32 *buf,
-  sint32 samples
+  uint32 samples
 ) {
-  int n;
-  uint32 noisecounter = state->noisecounter;
-  sint32 noiseval = state->noiseval;
-  uint32 noiseinc = (uint16)(0x8000 >> (state->noiseclock << 6));
-  for(n = 0; n < samples; n++) {
-    noisecounter += noiseinc;
-    noiseval += noisecounter + noisecounter + noisetable[(noisecounter >> 10) & 63];
-	if (noiseval < -32767) noiseval = -32767;
-	else if (noiseval > 32767) noiseval = 32767;
-    if (buf) *buf++ = noiseval;
+  sint32 timer = (sint32)state->noisecounter;
+  uint32 level = ((uint32)state->noiseval) & 0xFFFF;
+  sint32 step = 4 + (sint32)(state->noiseclock & 3);
+  sint32 reload = 0x20000 >> ((state->noiseclock >> 2) & 15);
+  for(; samples; samples--) {
+    if(buf) *buf++ = (sint32)(sint16)level;
+    timer -= step;
+    if(timer < 0) {
+      uint32 parity = ((level >> 15) ^ (level >> 12) ^ (level >> 11) ^ (level >> 10) ^ 1) & 1;
+      level = ((level << 1) | parity) & 0xFFFF;
+      timer += reload;
+      if(timer < 0) timer += reload;
+    }
   }
-  state->noisecounter = noisecounter;
-  state->noiseval = noiseval;
+  state->noisecounter = (uint32)timer;
+  state->noiseval = (sint32)level;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1964,11 +1939,7 @@ uint32 EMU_CALL spucore_getreg_voice(void *state, uint32 voice, uint32 n) {
   case SPUREG_VOICE_ADSR2: return SPUCORESTATE->chan[voice].env.reg_sr;
   case SPUREG_VOICE_ENVX :
     if(SPUCORESTATE->chan[voice].env.state == ENVELOPE_STATE_OFF) return 0;
-    switch(((SPUCORESTATE->chan[voice].env.level) >> 30) & 3) {
-    case 2: return 0x7FFF;
-    case 3: return 0;
-    }
-    return (SPUCORESTATE->chan[voice].env.level) >> 16;
+    return (uint16)(SPUCORESTATE->chan[voice].env.level);
   case SPUREG_VOICE_SSA  : return SPUCORESTATE->chan[voice].sample.start_block_addr;
   case SPUREG_VOICE_LSAX : return SPUCORESTATE->chan[voice].sample.loop_block_addr;
   case SPUREG_VOICE_NAX  : return SPUCORESTATE->chan[voice].sample.block_addr;
@@ -1983,8 +1954,8 @@ void EMU_CALL spucore_setreg_voice(void *state, uint32 voice, uint32 n, uint32 v
   case SPUREG_VOICE_VOLL : volume_setmode(SPUCORESTATE->chan[voice].vol+0, value); break;
   case SPUREG_VOICE_VOLR : volume_setmode(SPUCORESTATE->chan[voice].vol+1, value); break;
   case SPUREG_VOICE_PITCH: SPUCORESTATE->chan[voice].voice_pitch = value; break;
-  case SPUREG_VOICE_ADSR1: SPUCORESTATE->chan[voice].env.reg_ad = value; SPUCORESTATE->chan[voice].env.cachemax = envelope_do(&SPUCORESTATE->chan[voice].env); break;
-  case SPUREG_VOICE_ADSR2: SPUCORESTATE->chan[voice].env.reg_sr = value; SPUCORESTATE->chan[voice].env.cachemax = envelope_do(&SPUCORESTATE->chan[voice].env); break;
+  case SPUREG_VOICE_ADSR1: SPUCORESTATE->chan[voice].env.reg_ad = value; envelope_setup(&SPUCORESTATE->chan[voice].env); break;
+  case SPUREG_VOICE_ADSR2: SPUCORESTATE->chan[voice].env.reg_sr = value; envelope_setup(&SPUCORESTATE->chan[voice].env); break;
 
   case SPUREG_VOICE_SSA:
     SPUCORESTATE->chan[voice].sample.start_block_addr &= ~mask;
