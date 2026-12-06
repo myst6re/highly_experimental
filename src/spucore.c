@@ -1235,7 +1235,6 @@ static void EMU_CALL render_noise(
 
 #define MAKE_SINT32_COEF(x)   ((sint32)((sint16)(state->reverb.x)))
 #define MAKE_REVERB_OFFSET(x) (state->reverb.x)
-#define NORMALIZE_REVERB_OFFSET(x) {while(x>=state->reverb.safe_end_address){x-=state->reverb.safe_size;}while(x<state->reverb.safe_start_address){x+=state->reverb.safe_size;}}
 
 #define RAM_PCM_SAMPLE(x) (*((sint16*)(((uint8*)ram) + (x))))
 #define RAM_SINT32_SAMPLE(x) ((sint32)(RAM_PCM_SAMPLE(x)))
@@ -1306,14 +1305,30 @@ static EMU_INLINE sint32 EMU_CALL rvb_iir_prev_term(sint32 v_iir, sint32 prev) {
   return prev * (32768 - v_iir);
 }
 
-static EMU_INLINE sint32 EMU_CALL rvb_addr(struct SPUCORE_STATE *state, sint32 offset) {
-  sint32 a = state->reverb.current_address + offset;
-  NORMALIZE_REVERB_OFFSET(a);
+/*
+** Address in the reverb buffer: current address + offset, wrapped into
+** [start, end). Same result as the two while loops it replaces (add or
+** subtract the size until inside), but an offset within
+** one buffer length (the usual case) costs one test, and a larger one a
+** modulo instead of a loop. The buffer bounds are read once per side
+** (rb_* in reverb_side22_accurate).
+*/
+static EMU_INLINE sint32 EMU_CALL rvb_wrap(sint32 a, sint32 start, sint32 end, sint32 size) {
+  if(a >= end) {
+    if(size <= 0) return start; /* empty buffer (would hang the loops) */
+    a -= size;
+    if(a >= end) a = start + (a - start) % size;
+  } else if(a < start) {
+    if(size <= 0) return start;
+    a += size;
+    if(a < start) a = end - 1 - ((end - 1 - a) % size);
+  }
   return a;
 }
 
-#define RVB_RD(off)    RAM_SINT32_SAMPLE(rvb_addr(state, (sint32)(off)))
-#define RVB_WR(off, v) { if(write_enable) { RAM_PCM_SAMPLE(rvb_addr(state, (sint32)(off))) = (sint16)(v); } }
+#define RVB_ADDR(off)  rvb_wrap(rb_cur + (sint32)(off), rb_start, rb_end, rb_size)
+#define RVB_RD(off)    RAM_SINT32_SAMPLE(RVB_ADDR(off))
+#define RVB_WR(off, v) { if(write_enable) { RAM_PCM_SAMPLE(RVB_ADDR(off)) = (sint16)(v); } }
 
 static sint32 EMU_CALL reverb_side22_accurate(
   struct SPUCORE_STATE *state,
@@ -1323,6 +1338,10 @@ static sint32 EMU_CALL reverb_side22_accurate(
   int write_enable
 ) {
   struct SPUCORE_REVERB *rv = &(state->reverb);
+  const sint32 rb_cur   = rv->current_address;
+  const sint32 rb_start = rv->safe_start_address;
+  const sint32 rb_end   = rv->safe_end_address;
+  const sint32 rb_size  = rv->safe_size;
   /* addresses (byte offsets relative to the current buffer address) */
   sint32 d_same = right ? rv->IIR_SRC_A1  : rv->IIR_SRC_A0;
   sint32 m_same = right ? rv->IIR_DEST_A1 : rv->IIR_DEST_A0;
@@ -1388,6 +1407,7 @@ static void EMU_CALL reverb_engine22(struct SPUCORE_STATE *state, uint16 *ram, s
   }
 }
 
+#undef RVB_ADDR
 #undef RVB_RD
 #undef RVB_WR
 
@@ -1419,18 +1439,22 @@ static void EMU_CALL reverb_process(struct SPUCORE_STATE *state, uint16 *ram, si
       /*
       ** each product is shifted right by 14, the products are summed, and the sum is halved.
       */
-      static const int taps[21] = {
-        38, 36, 34, 32, 30, 28, 26, 24, 22, 20, 19, 18, 16, 14, 12, 10, 8, 6, 4, 2, 0
-      };
-      static const int coef[21] = {
-        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0
-      };
-      sint32 al = 0, ar = 0;
-      int t;
-      for(t = 0; t < 21; t++) {
-        al += (state->reverb.resampler.in_queue_l[(q - taps[t]) & 63] * reverb_psx_lowpass_coefs[coef[t]]) >> 14;
-        ar += (state->reverb.resampler.in_queue_r[(q - taps[t]) & 63] * reverb_psx_lowpass_coefs[coef[t]]) >> 14;
-      }
+      /* the 21 taps written out (taps 38, 36 .. 20, 19, 18 .. 0 with the
+         coefficients 0 .. 10 .. 0): constant indexes and coefficients,
+         same products and same rounding as the loop they replace */
+      sint32 al, ar;
+#define RVB_TAP(queue, tap, c) ((state->reverb.resampler.queue[(q - (tap)) & 63] * reverb_psx_lowpass_coefs[c]) >> 14)
+#define RVB_FIR(queue) ( \
+        RVB_TAP(queue, 38, 0) + RVB_TAP(queue, 36, 1) + RVB_TAP(queue, 34, 2) + RVB_TAP(queue, 32, 3) + \
+        RVB_TAP(queue, 30, 4) + RVB_TAP(queue, 28, 5) + RVB_TAP(queue, 26, 6) + RVB_TAP(queue, 24, 7) + \
+        RVB_TAP(queue, 22, 8) + RVB_TAP(queue, 20, 9) + RVB_TAP(queue, 19, 10) + RVB_TAP(queue, 18, 9) + \
+        RVB_TAP(queue, 16, 8) + RVB_TAP(queue, 14, 7) + RVB_TAP(queue, 12, 6) + RVB_TAP(queue, 10, 5) + \
+        RVB_TAP(queue, 8, 4) + RVB_TAP(queue, 6, 3) + RVB_TAP(queue, 4, 2) + RVB_TAP(queue, 2, 1) + \
+        RVB_TAP(queue, 0, 0))
+      al = RVB_FIR(in_queue_l);
+      ar = RVB_FIR(in_queue_r);
+#undef RVB_FIR
+#undef RVB_TAP
       l = al >> 1;
       r = ar >> 1;
 

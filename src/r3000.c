@@ -89,6 +89,7 @@ struct R3000_STATE {
   // There are no location invariance issues.
   //
   uint32 maxpc;
+  uint32 minpc; /* fetch region: [minpc, maxpc) */
   void *fetchbase;
   uint32 fetchbox;
 };
@@ -310,10 +311,15 @@ static EMU_INLINE void EMU_CALL renew_fetch_region(struct R3000_STATE *state) {
   struct R3000_MEMORY_TYPE *t = mmwalk(state->map_load, state->pc);
   if(t->n == R3000_MAP_TYPE_POINTER) {
     uint32 astart = (state->pc) & (~(t->mask));
+    /* The whole aligned block maps to this entry (RAM, scratchpad and BIOS
+       entries start on a multiple of their size): a branch inside it can
+       keep fetching from it */
+    state->minpc = astart;
     state->maxpc = astart + ((t->mask) + 1);
     state->fetchbase = ((uint8*)(t->p)) - astart;
   } else {
     state->maxpc = state->pc + 4;
+    state->minpc = state->maxpc; /* empty: any branch fetches again */
     state->fetchbase = ((uint8*)(&(state->fetchbox)))-(state->pc);
     state->fetchbox = ((r3000_load_callback_t)(t->p))(state->hwstate, state->pc, 0xFFFFFFFF);
   }
@@ -441,11 +447,6 @@ static EMU_INLINE void EMU_CALL sw(struct R3000_STATE *state, uint32 a, uint32 d
   }
 }
 
-static EMU_INLINE uint32 EMU_CALL fetch(struct R3000_STATE *state) {
-  if(state->pc >= state->maxpc) renew_fetch_region(state);
-  return *((uint32*)(((uint8*)(state->fetchbase))+(state->pc)));
-}
-
 #define caseMINOR(a) case(a):
 #define caseMAJOR(a) case(a):
 
@@ -454,9 +455,43 @@ static EMU_INLINE uint32 EMU_CALL fetch(struct R3000_STATE *state) {
 // Returns negative on error
 // (value is otherwise meaningless for now)
 //
+#define SYNC_OUT() do { STATE->pc = pc; STATE->cycles_remaining = cyc; STATE->slot = slot; STATE->slot_target = slot_target; } while(0)
+#define SYNC_IN()  do { cyc = STATE->cycles_remaining; } while(0)
+#undef PC
+#define PC pc
+#undef J_REL_I
+#undef J_ABS_I
+#define J_REL_I {slot=2;slot_target=REL_I;}
+#define J_ABS_I {slot=2;slot_target=ABS_I;}
+/*
+** Loads and stores: RAM and other plain memory directly; the rest (the
+** hardware, 0xFFFE0130, stores while the cache is isolated) through the full
+** access, with the state synced around it (it may call back into the
+** hardware, and r3000_break). ACCESS is the memory word at offset o_ of the
+** map entry t_.
+*/
+#define MEM32(o) (*((uint32*)(((uint8*)(t_->p)) + ((o) & ~3))))
+#define MEM16(o) (*((uint16*)(((uint8*)(t_->p)) + (((o) ^ EMU_ENDIAN_XOR(2)) & ~1))))
+#define MEM8(o)  (*((uint8 *)(((uint8*)(t_->p)) + ((o) ^ EMU_ENDIAN_XOR(3)))))
+#define MEM_LOAD(fn, ACCESS) do { \
+    struct R3000_MEMORY_TYPE *t_ = mmwalk(STATE->map_load, a); \
+    if(t_->n == R3000_MAP_TYPE_POINTER && a != 0xFFFE0130) { \
+      d = ACCESS(a & t_->mask); \
+    } else { SYNC_OUT(); d = fn(STATE, a); SYNC_IN(); } \
+  } while(0)
+#define MEM_STORE(fn, ACCESS, type, keep) do { \
+    struct R3000_MEMORY_TYPE *t_ = mmwalk(STATE->map_store, a); \
+    if(t_->n == R3000_MAP_TYPE_POINTER && a != 0xFFFE0130 && !STATE->cache_isolate) { \
+      ACCESS(a & t_->mask) = (type)d; \
+    } else { SYNC_OUT(); fn(STATE, a, d & (keep)); SYNC_IN(); } \
+  } while(0)
+
 sint32 EMU_CALL r3000_execute(void *state, sint32 cycles) {
   uint32 a, d;
   uint32 instruction;
+  uint32 pc, slot_target, maxpc, minpc;
+  sint32 cyc, slot;
+  uint8 *fetchbase;
 
   STATE->cycles_remaining_last_checkpoint = cycles;
   STATE->cycles_remaining = cycles;
@@ -464,7 +499,7 @@ sint32 EMU_CALL r3000_execute(void *state, sint32 cycles) {
 
   STATE->usage_total_cycles += cycles;
 
-  PC &= (~3);
+  STATE->pc &= (~3);
 
   cold_interrupt_check(STATE);
 
@@ -473,8 +508,35 @@ sint32 EMU_CALL r3000_execute(void *state, sint32 cycles) {
   //
   STATE->maxpc = 0;
 
-  while(STATE->slot || STATE->cycles_remaining > 0) {
-    instruction = fetch(state);
+  /*
+  ** The hot state lives in locals (registers) during the loop: in the
+  ** state structure, the compiler had to reload and store it around every
+  ** emulated memory store, which may alias it. It goes back to the
+  ** structure (SYNC_OUT) before anything that reads or changes it (hardware
+  ** accesses, exceptions, coprocessor 0) and is read again after (SYNC_IN:
+  ** a hardware callback may stop the run with r3000_break).
+  */
+  pc = STATE->pc;
+  cyc = STATE->cycles_remaining;
+  slot = STATE->slot;
+  slot_target = STATE->slot_target;
+  maxpc = 0;
+  minpc = 0;
+  fetchbase = 0;
+
+  /* Loop while cycles remain or a delay slot is pending; the test is at the
+     bottom, merged with the delay slot handling */
+  if(slot || cyc > 0) for(;;) {
+    /* fetch: a new region only when the PC leaves the current one */
+    if(pc >= maxpc) {
+      SYNC_OUT();
+      renew_fetch_region(STATE);
+      SYNC_IN();
+      maxpc = STATE->maxpc;
+      minpc = STATE->minpc;
+      fetchbase = (uint8*)(STATE->fetchbase);
+    }
+    instruction = *((uint32*)(fetchbase + pc));
     if(instruction < 0x04000000) {
       switch(instruction & 0x3F) {
       /* MINOR */
@@ -483,15 +545,16 @@ sint32 EMU_CALL r3000_execute(void *state, sint32 cycles) {
           /* idle detect */
           /* if this is a nop in a branch delay slot, and the target is the
           ** previous instruction, then we are officially idle */
-          if((STATE->slot) && (STATE->slot_target == (PC - 4))) {
+          if((slot) && (slot_target == (PC - 4))) {
             /* steal off cycles under cycidle */
-            sint32 cycidle = STATE->cycles_remaining;
+            sint32 cycidle = cyc;
             if(cycidle < 0) { cycidle = 0; }
-            STATE->cycles_remaining -= cycidle;
+            cyc -= cycidle;
             STATE->usage_idle_cycles += cycidle;
 
-            STATE->slot = 0;
+            slot = 0;
             PC -= 4;
+            SYNC_OUT();
             STATE->maxpc = 0;
             goto finishing_sync;
           }
@@ -502,9 +565,9 @@ sint32 EMU_CALL r3000_execute(void *state, sint32 cycles) {
       caseMINOR(0x04) /* sllv  */ if(INS_D) { uint32 sc=REGS[INS_S]; if(sc>=32){REGS[INS_D]=0;}else{REGS[INS_D]=REGS[INS_T]<<sc;} } break;
       caseMINOR(0x06) /* srlv  */ if(INS_D) { uint32 sc=REGS[INS_S]; if(sc>=32){REGS[INS_D]=0;}else{REGS[INS_D]=REGS[INS_T]>>sc;} } break;
       caseMINOR(0x07) /* srav  */ if(INS_D) { uint32 sc=REGS[INS_S]; if(sc>=32){sc=31;}            {REGS[INS_D]=(((sint32)(REGS[INS_T]))>>sc);} } break;
-      caseMINOR(0x08) /* jr    */ if(!STATE->slot) {                      {STATE->slot=2;STATE->slot_target=REGS[INS_S];} } break;
-      caseMINOR(0x09) /* jalr  */ if(!STATE->slot) { REGS[INS_D] = PC + 8;{STATE->slot=2;STATE->slot_target=REGS[INS_S];} } break;
-      caseMINOR(0x0C) /*syscall*/ if(!STATE->slot) { exception(STATE, 8, 0); PC -= 4; } break;
+      caseMINOR(0x08) /* jr    */ if(!slot) {                      {slot=2;slot_target=REGS[INS_S];} } break;
+      caseMINOR(0x09) /* jalr  */ if(!slot) { REGS[INS_D] = PC + 8;{slot=2;slot_target=REGS[INS_S];} } break;
+      caseMINOR(0x0C) /*syscall*/ if(!slot) { SYNC_OUT(); exception(STATE, 8, 0); SYNC_IN(); PC = STATE->pc - 4; slot = STATE->slot; maxpc = 0; } break;
       caseMINOR(0x10) /* mfhi  */ if(INS_D) { REGS[INS_D] = HI; } break;
       caseMINOR(0x11) /* mthi  */           { HI = REGS[INS_S]; } break;
       caseMINOR(0x12) /* mflo  */ if(INS_D) { REGS[INS_D] = LO; } break;
@@ -530,19 +593,19 @@ sint32 EMU_CALL r3000_execute(void *state, sint32 cycles) {
       /* MAJOR */
       caseMAJOR(0x01)
         switch(INS_T) {
-        case 0x00: /* bltz  */ if(!STATE->slot) { if( ((sint32)(REGS[INS_S])) <  0) {                J_REL_I; } } break;
-        case 0x01: /* bgez  */ if(!STATE->slot) { if( ((sint32)(REGS[INS_S])) >= 0) {                J_REL_I; } } break;
-        case 0x10: /* bltzal*/ if(!STATE->slot) { if( ((sint32)(REGS[INS_S])) <  0) { REGS[31]=PC+8; J_REL_I; } } break;
-        case 0x11: /* bgezal*/ if(!STATE->slot) { if( ((sint32)(REGS[INS_S])) >= 0) { REGS[31]=PC+8; J_REL_I; } } break;
+        case 0x00: /* bltz  */ if(!slot) { if( ((sint32)(REGS[INS_S])) <  0) {                J_REL_I; } } break;
+        case 0x01: /* bgez  */ if(!slot) { if( ((sint32)(REGS[INS_S])) >= 0) {                J_REL_I; } } break;
+        case 0x10: /* bltzal*/ if(!slot) { if( ((sint32)(REGS[INS_S])) <  0) { REGS[31]=PC+8; J_REL_I; } } break;
+        case 0x11: /* bgezal*/ if(!slot) { if( ((sint32)(REGS[INS_S])) >= 0) { REGS[31]=PC+8; J_REL_I; } } break;
         default: goto badins;
         }
         break;
-      caseMAJOR(0x02) /* j     */ if(!STATE->slot) {                J_ABS_I; } break;
-      caseMAJOR(0x03) /* jal   */ if(!STATE->slot) { REGS[31]=PC+8; J_ABS_I; } break;
-      caseMAJOR(0x04) /* beq   */ if(!STATE->slot) { if(REGS[INS_S] == REGS[INS_T]) { J_REL_I; } } break;
-      caseMAJOR(0x05) /* bne   */ if(!STATE->slot) { if(REGS[INS_S] != REGS[INS_T]) { J_REL_I; } } break;
-      caseMAJOR(0x06) /* blez  */ if(!STATE->slot) { if( ((sint32)(REGS[INS_S])) <= 0) { J_REL_I; } } break;
-      caseMAJOR(0x07) /* bgtz  */ if(!STATE->slot) { if( ((sint32)(REGS[INS_S])) >  0) { J_REL_I; } } break;
+      caseMAJOR(0x02) /* j     */ if(!slot) {                J_ABS_I; } break;
+      caseMAJOR(0x03) /* jal   */ if(!slot) { REGS[31]=PC+8; J_ABS_I; } break;
+      caseMAJOR(0x04) /* beq   */ if(!slot) { if(REGS[INS_S] == REGS[INS_T]) { J_REL_I; } } break;
+      caseMAJOR(0x05) /* bne   */ if(!slot) { if(REGS[INS_S] != REGS[INS_T]) { J_REL_I; } } break;
+      caseMAJOR(0x06) /* blez  */ if(!slot) { if( ((sint32)(REGS[INS_S])) <= 0) { J_REL_I; } } break;
+      caseMAJOR(0x07) /* bgtz  */ if(!slot) { if( ((sint32)(REGS[INS_S])) >  0) { J_REL_I; } } break;
       caseMAJOR(0x08) /* addi  */ if(INS_T) { REGS[INS_T] = REGS[INS_S] +   SIGNED16(INS_I); } break;
       caseMAJOR(0x09) /* addiu */ if(INS_T) { REGS[INS_T] = REGS[INS_S] +   SIGNED16(INS_I); } break;
       caseMAJOR(0x0A) /* slti  */ if(INS_T) { REGS[INS_T] = ( ((sint32)(REGS[INS_S])) < ((sint32)( ((sint32)( SIGNED16(INS_I) )) )) ); } break;
@@ -554,26 +617,27 @@ sint32 EMU_CALL r3000_execute(void *state, sint32 cycles) {
       caseMAJOR(0x10) /* cop0  */
         switch(INS_S) {
         case 0x00: /* mfc0  */ if(INS_T) { REGS[INS_T] = getc0(STATE, INS_D); } break;
-        case 0x04: /* mtc0  */           { setc0(STATE, INS_D, REGS[INS_T]); r3000_break(state); } break;
+        case 0x04: /* mtc0  */           { setc0(STATE, INS_D, REGS[INS_T]); SYNC_OUT(); r3000_break(state); SYNC_IN(); } break;
         case 0x10: /* rfe   */ {
           STATE->c0_status =
             (STATE->c0_status & 0xFFFFFFC0) |
             ((STATE->c0_status & 0x3C) >> 2) |
             ((STATE->c0_status & 0x03) << 4);
-          r3000_break(state); } break;
+          SYNC_OUT(); r3000_break(state); SYNC_IN(); } break;
         default: goto badins;
         }
         break;
-      caseMAJOR(0x20) /* lb    */ { a = REGS[INS_S] + SIGNED16(INS_I); d = lb(state, a); if(INS_T) { REGS[INS_T] = ((sint32)((sint8)(d)));  } } break;
-      caseMAJOR(0x21) /* lh    */ { a = REGS[INS_S] + SIGNED16(INS_I); d = lh(state, a); if(INS_T) { REGS[INS_T] = ((sint32)((sint16)(d))); } } break;
-      caseMAJOR(0x23) /* lw    */ { a = REGS[INS_S] + SIGNED16(INS_I); d = lw(state, a); if(INS_T) { REGS[INS_T] = d;                       } } break;
-      caseMAJOR(0x24) /* lbu   */ { a = REGS[INS_S] + SIGNED16(INS_I); d = lb(state, a); if(INS_T) { REGS[INS_T] = d & 0x000000FF;          } } break;
-      caseMAJOR(0x25) /* lhu   */ { a = REGS[INS_S] + SIGNED16(INS_I); d = lh(state, a); if(INS_T) { REGS[INS_T] = d & 0x0000FFFF;          } } break;
-      caseMAJOR(0x28) /* sb    */ { a = REGS[INS_S] + SIGNED16(INS_I);     sb(state, a, REGS[INS_T] & 0x000000FF); } break;
-      caseMAJOR(0x29) /* sh    */ { a = REGS[INS_S] + SIGNED16(INS_I);     sh(state, a, REGS[INS_T] & 0x0000FFFF); } break;
-      caseMAJOR(0x2B) /* sw    */ { a = REGS[INS_S] + SIGNED16(INS_I);     sw(state, a, REGS[INS_T]             ); } break;
+      caseMAJOR(0x20) /* lb    */ { a = REGS[INS_S] + SIGNED16(INS_I); MEM_LOAD(lb, MEM8); if(INS_T) { REGS[INS_T] = ((sint32)((sint8)(d)));  } } break;
+      caseMAJOR(0x21) /* lh    */ { a = REGS[INS_S] + SIGNED16(INS_I); MEM_LOAD(lh, MEM16); if(INS_T) { REGS[INS_T] = ((sint32)((sint16)(d))); } } break;
+      caseMAJOR(0x23) /* lw    */ { a = REGS[INS_S] + SIGNED16(INS_I); MEM_LOAD(lw, MEM32); if(INS_T) { REGS[INS_T] = d;                       } } break;
+      caseMAJOR(0x24) /* lbu   */ { a = REGS[INS_S] + SIGNED16(INS_I); MEM_LOAD(lb, MEM8); if(INS_T) { REGS[INS_T] = d & 0x000000FF;          } } break;
+      caseMAJOR(0x25) /* lhu   */ { a = REGS[INS_S] + SIGNED16(INS_I); MEM_LOAD(lh, MEM16); if(INS_T) { REGS[INS_T] = d & 0x0000FFFF;          } } break;
+      caseMAJOR(0x28) /* sb    */ { a = REGS[INS_S] + SIGNED16(INS_I); d = REGS[INS_T]; MEM_STORE(sb, MEM8, uint8, 0x000000FF); } break;
+      caseMAJOR(0x29) /* sh    */ { a = REGS[INS_S] + SIGNED16(INS_I); d = REGS[INS_T]; MEM_STORE(sh, MEM16, uint16, 0x0000FFFF); } break;
+      caseMAJOR(0x2B) /* sw    */ { a = REGS[INS_S] + SIGNED16(INS_I); d = REGS[INS_T]; MEM_STORE(sw, MEM32, uint32, 0xFFFFFFFF); } break;
 
       caseMAJOR(0x22) /* lwl   */
+        SYNC_OUT();
         a = REGS[INS_S] + SIGNED16(INS_I);
         { int bitshift;
           for(bitshift = 24;; bitshift -= 8) {
@@ -584,8 +648,10 @@ sint32 EMU_CALL r3000_execute(void *state, sint32 cycles) {
           }
         }
         REGS[0] = 0;
+        SYNC_IN();
         break;
       caseMAJOR(0x26) /* lwr   */
+        SYNC_OUT();
         a = REGS[INS_S] + SIGNED16(INS_I);
         { int bitshift;
           for(bitshift = 0;; bitshift += 8) {
@@ -596,8 +662,10 @@ sint32 EMU_CALL r3000_execute(void *state, sint32 cycles) {
           }
         }
         REGS[0] = 0;
+        SYNC_IN();
         break;
       caseMAJOR(0x2A) /* swl   */
+        SYNC_OUT();
         a = REGS[INS_S] + SIGNED16(INS_I);
         { int bitshift;
           for(bitshift = 24;; bitshift -= 8) {
@@ -606,8 +674,10 @@ sint32 EMU_CALL r3000_execute(void *state, sint32 cycles) {
             a--;
           }
         }
+        SYNC_IN();
         break;
       caseMAJOR(0x2E) /* swr   */
+        SYNC_OUT();
         a = REGS[INS_S] + SIGNED16(INS_I);
         { int bitshift;
           for(bitshift = 0;; bitshift += 8) {
@@ -616,6 +686,7 @@ sint32 EMU_CALL r3000_execute(void *state, sint32 cycles) {
             a++;
           }
         }
+        SYNC_IN();
         break;
 
       default: goto badins;
@@ -624,15 +695,20 @@ sint32 EMU_CALL r3000_execute(void *state, sint32 cycles) {
 
     PC += 4;
 
-    STATE->cycles_remaining -= DIVIDER;
-    if(STATE->slot) {
-      STATE->slot--;
-      if(!(STATE->slot)) {
-        PC = STATE->slot_target & (~3);
-        STATE->maxpc = 0;
+    cyc -= DIVIDER;
+    if(slot) {
+      slot--;
+      if(!slot) {
+        PC = slot_target & (~3);
+        /* new fetch region only if the target is outside the current one */
+        if(PC < minpc || PC >= maxpc) maxpc = 0;
+        if(cyc <= 0) break;
       }
+    } else if(cyc <= 0) {
+      break;
     }
   }
+  SYNC_OUT();
 
 finishing_sync:
 
@@ -647,6 +723,8 @@ finishing_sync:
 
 badins:
 
+  SYNC_OUT();
+
   STATE->cycles_remaining_last_checkpoint += STATE->cycles_deferred_from_break;
   STATE->cycles_remaining                 += STATE->cycles_deferred_from_break;
   STATE->cycles_deferred_from_break = 0;
@@ -657,6 +735,21 @@ badins:
   return -1;
 
 }
+
+
+#undef MEM32
+#undef MEM16
+#undef MEM8
+#undef MEM_LOAD
+#undef MEM_STORE
+#undef SYNC_OUT
+#undef SYNC_IN
+#undef PC
+#define PC   (STATE->pc)
+#undef J_REL_I
+#undef J_ABS_I
+#define J_REL_I {STATE->slot=2;STATE->slot_target=REL_I;}
+#define J_ABS_I {STATE->slot=2;STATE->slot_target=ABS_I;}
 
 /////////////////////////////////////////////////////////////////////////////
 //
