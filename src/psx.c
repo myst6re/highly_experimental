@@ -110,7 +110,8 @@ sint32 EMU_CALL psx_init(void) {
   // Environment inits
   //
   ps1preboot = getenvhex("ps1preboot");
-  ps2preboot = getenvhex("ps2preboot");
+  /* ps2preboot is optional in case of PS1 BIOS */
+  { char s[2]; ps2preboot = bios_getenv("ps2preboot", s, sizeof(s)) ? 0 : getenvhex("ps2preboot"); }
 
   r = iop_init(); if(r) return r;
   r = ioptimer_init(); if(r) return r;

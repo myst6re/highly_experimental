@@ -150,7 +150,7 @@ static EMU_INLINE uint32 EMU_CALL getc0(struct R3000_STATE *state, uint32 regnum
 
 static EMU_INLINE void EMU_CALL setc0(struct R3000_STATE *state, uint32 regnum, uint32 value) {
   switch(regnum) {
-  case 12: state->c0_status = value; break;
+  case 12: state->c0_status = value; state->cache_isolate = (value >> 16) & 1; break;
   case 13: state->c0_cause = value; break;
   case 14: state->c0_epc = value; break;
   case 15: break;
@@ -427,11 +427,6 @@ static EMU_INLINE void EMU_CALL sw(struct R3000_STATE *state, uint32 a, uint32 d
   */
   if(a == 0xFFFE0130) {
     state->cache_ctrl = d;
-    if(d >= 0x10000) {
-      state->cache_isolate = 0;
-    } else {
-      state->cache_isolate = 1;
-    }
     return;
   }
   if(state->cache_isolate) return;
