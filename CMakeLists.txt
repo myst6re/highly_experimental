@@ -26,6 +26,7 @@ target_sources(highly_experimental
         src/r3000asm.c
         src/spu.c
         src/spucore.c
+        src/spucore_pcm.c
         src/vfs.c
 )
 

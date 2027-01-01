@@ -9,6 +9,7 @@
 #endif
 
 #include "highly_experimental/spucore.h"
+#include "spucore_pcm_voice.h"
 
 ////////////////////////////////////////////////////////////////////////////////
 /*
@@ -294,6 +295,9 @@ struct SPUCORE_SAMPLE {
   uint32 start_block_addr;
   //uint32 start_loop_block_addr;
   uint32 loop_block_addr;
+
+  const struct SPUCORE_PCM_BANK *pcm_bank;
+  struct SPUCORE_PCM_VOICE pcm;
 };
 
 #define ENVELOPE_STATE_OFF     (0)
@@ -591,6 +595,21 @@ static void EMU_CALL decode_sample_block(
       sample->array_cleared = 1;
     }
     sample->state = SAMPLE_STATE_OFF;
+  } else if (sample->pcm.sample != NULL) {
+    if (skip) {
+      if (!sample->array_cleared) {
+        memset(sample->array, 0, sizeof(sample->array));
+        sample->array_cleared = 1;
+      }
+    } else {
+      sample->array[0] = sample->array[28];
+      sample->array[1] = sample->array[29];
+      sample->array[2] = sample->array[30];
+      sample->array[3] = sample->array[31];
+    }
+    if (spucore_pcm_decode(&sample->pcm, skip ? NULL : sample->array + 4)) {
+      sample->state = SAMPLE_STATE_ENDING;
+    }
   } else {
     /* temporary hack to avoid memory problems */
     sample->block_addr &= (memmax-1);
@@ -931,6 +950,11 @@ static void EMU_CALL sample_prime(struct SPUCORE_SAMPLE *sample) {
 
   sample->block_addr = sample->start_block_addr;
   //sample->loop_block_addr = sample->start_loop_block_addr;
+  sample->pcm.sample = NULL;
+  if (sample->pcm_bank != NULL) {
+    sample->pcm.sample = spucore_pcm_find(sample->pcm_bank, sample->start_block_addr);
+  }
+  sample->pcm.pos = 0;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1090,7 +1114,13 @@ static int EMU_CALL render_channel_raw(
   if((c->env.state) == ENVELOPE_STATE_OFF) return 0;
   /* Do resampling */
   if (fmbuf) r = resampler_modulated(ram, memmax, &(c->sample), buf, r, c->voice_pitch, fmbuf, irq_state);
-  else r = resampler(ram, memmax, &(c->sample), buf, r, c->voice_pitch > 0x3FFF ? 0x3FFF : c->voice_pitch, irq_state);
+  else {
+    uint32 phase_inc = c->voice_pitch > 0x3FFF ? 0x3FFF : c->voice_pitch;
+    if (c->sample.pcm.sample != NULL) {
+      phase_inc = spucore_pcm_phase_inc(&c->sample.pcm, phase_inc);
+    }
+    r = resampler(ram, memmax, &(c->sample), buf, r, phase_inc, irq_state);
+  }
   if(nbuf) {
     r = samples;
     if(buf) memcpy(buf, nbuf, 4 * r);
@@ -2022,6 +2052,18 @@ uint32 EMU_CALL spucore_cycles_until_interrupt(void *state, uint16 *ram, uint32 
 
 ////////////////////////////////////////////////////////////////////////////////
 
+/*
+** PCM samples
+*/
+void EMU_CALL spucore_set_pcm_bank(void *state, const struct SPUCORE_PCM_BANK *bank) {
+  int a;
+  for (a = 0; a < 24; a++) {
+    SPUCORESTATE->chan[a].sample.pcm_bank = bank;
+    SPUCORESTATE->chan[a].sample.pcm.sample = NULL;
+  }
+}
+
+////////////////////////////////////////////////////////////////////////////////
 /*
 ** Mute control
 */

@@ -11,6 +11,7 @@
 #include "highly_experimental/spu.h"
 
 #include "highly_experimental/spucore.h"
+#include "highly_experimental/spucore_pcm.h"
 
 ////////////////////////////////////////////////////////////////////////////////
 /*
@@ -138,6 +139,17 @@ void EMU_CALL spu_enable_main(void *state, uint8 enable) {
   SPUSTATE->global_main_on = enable;
 }
 
+/*
+** PCM samples
+*/
+void EMU_CALL spu_set_pcm_bank(void *state, const struct SPUCORE_PCM_BANK *bank) {
+  spucore_set_pcm_bank(CORESTATE(0), bank);
+  if (SPUSTATE->version >= 2) {
+    spucore_set_pcm_bank(CORESTATE(1), bank);
+  }
+}
+
+////////////////////////////////////////////////////////////////////////////////
 /*
 ** Enable/disable mute
 */
